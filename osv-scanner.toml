@@ -9,7 +9,7 @@
 
 # --- package-lock.json: the test runner (dev dependencies only; `npm audit --omit=dev` is clean). The fixes
 # are in vitest 4 (a major version, a test-suite migration of its own); vite 7.3.7 is fixed in this lock, and
-# minimatch is 11.0.3 under @typescript-eslint/typescript-estree and eslint-plugin-sonarjs (package.json overrides).
+# minimatch is 11.0.10 under @typescript-eslint/typescript-estree and eslint-plugin-sonarjs (package.json overrides).
 
 [[IgnoredVulns]]
 id = "GHSA-82fw-gwwq-j7x9"  # vitest / @vitest/mocker 3.2.7, fixed in 4.1.11
@@ -31,11 +31,6 @@ id = "GHSA-85c8-ppgw-ccpr"  # tinypool 1.1.1, fixed in 2.1.2
 ignoreUntil = 2026-12-22T00:00:00Z
 reason = "Same class as GHSA-5gmw-xhrv-c9v3 (prototype-pollution gadget in run() options). Dev-only; fix with vitest 4."
 
-[[IgnoredVulns]]
-id = "GHSA-g3hv-75wg-m249"  # minimatch 3.1.5 (eslint 9's own line), "fixed" only in 11.0.1; accepted 2026-11-01
-ignoreUntil = 2027-01-29T00:00:00Z
-reason = "The advisory (globParts amplification in firstPhasePreProcess() at optimizationLevel >= 2) is about code that minimatch 3.x does not contain: 3.1.5 has neither firstPhasePreProcess nor optimizationLevel, and OSV's range (introduced 0) is wider than the bug. The 10.x copies, which do have it, are overridden to 11.0.3 in package.json, so 3.1.5 is the only minimatch this entry still matches. 3.1.5 is nested under @eslint/config-array 0.21.2, @eslint/eslintrc 3.3.7 and eslint-plugin-import 2.32.0 (eslint 9's line; the newest eslint-plugin-import and @eslint/eslintrc still require ^3.1.x), which call the module as minimatch 3's default-export function, so 11.x is not a drop-in there and no 3.x release has a fix. Dev-only lint tooling run on this repository's own eslint.config.js patterns. Remove when eslint and eslint-plugin-import move off minimatch 3."
-
 # --- package-lock.json, production: zod 3 under @x402/core (also in contrib/secops/npm-audit-exceptions.json).
 
 [[IgnoredVulns]]
@@ -44,16 +39,6 @@ ignoreUntil = 2027-01-20T00:00:00Z
 reason = "zod is @x402/core 2.28.0's own dependency (zod ^3.24.2; no @x402/core on zod 4 yet). The facilitator's untrusted input reaches zod only after express.json's body limit (X402_BODY_LIMIT, 512kb default), which bounds the collections validated. Fix: @x402/core on zod 4."
 
 # --- Rust.
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0009"  # time 0.3.37, fixed in 0.3.47 (light/Cargo.lock)
-ignoreUntil = 2027-01-20T00:00:00Z
-reason = "Stack exhaustion parsing attacker-chosen RFC 2822 dates. librustzcash6 @ 4867cf85 pins time-core =0.1.2, so light/ cannot take time 0.3.47 until librustzcash6 moves; light/ parses no RFC 2822 input."
-
-[[IgnoredVulns]]
-id = "GHSA-r6v5-fh4h-64xc"  # alias of RUSTSEC-2026-0009
-ignoreUntil = 2027-01-20T00:00:00Z
-reason = "Alias of RUSTSEC-2026-0009 above; same reason."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2023-0089"  # atomic-polyfill 1.0.3 (light/Cargo.lock), unmaintained, no fix
@@ -120,20 +105,3 @@ ecosystem = "Go"
 ignore = true
 effectiveUntil = 2027-01-20T00:00:00Z
 reason = "tools/x4m/lwdprobe only (the one Go module here): a local measurement tool whose dependency versions mirror lightwalletd-dd's go.mod; fixed when lightwalletd-dd bumps grpc, protobuf and golang.org/x/{net,sys,text}."
-
-# --- light/Cargo.lock ---
-
-[[IgnoredVulns]]
-id = "GHSA-qwgh-2vcv-g2f7"
-ignoreUntil = 2027-01-25T00:00:00Z
-reason = "light/Cargo.lock: block-buffer 0.10.4 and 0.11.0-rc.3 under digest (sha2/blake2 in the zcash_* crates). GHSA-qwgh-2vcv-g2f7 (moderate, GitHub-only, not in the RustSec database cargo-deny reads): a panic caught inside a digest's compress callback can leave block-buffer's cursor out of range, so a later use of the same buffer reads or writes out of bounds. Fixed only in 0.12.1 (the digest 0.11 line); the digest 0.10 line, which every released sha2/sha3/blake2 still uses, has no fixed release. Nothing in this repository calls catch_unwind, so a panic inside a compress callback is never caught and the cursor is never reused. Revisit when the RustCrypto hashes ship on digest 0.11."
-
-[[IgnoredVulns]]
-id = "GHSA-g3hv-75wg-m249"  # CVE-2026-118764: minimatch 3.1.5 (eslint) and 10.2.6 (eslint-plugin-sonarjs), fixed only in 11.0.1
-ignoreUntil = 2027-01-31T00:00:00Z
-reason = "Glob-pattern amplification DoS, reachable only by the pattern author: minimatch is a devDependency of the linters (eslint, eslint-plugin-sonarjs), which match this repository's own fixed globs; it never ships and takes no outside input. The fix is the 11.x major, which eslint 9 (^3.1.5) and sonarjs (10.x) do not accept yet. Fix: bump when they do."
-
-[[IgnoredVulns]]
-id = "CVE-2026-118764"  # alias of GHSA-g3hv-75wg-m249
-ignoreUntil = 2027-01-31T00:00:00Z
-reason = "Alias of GHSA-g3hv-75wg-m249; same reason."

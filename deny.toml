@@ -13,7 +13,6 @@ yanked = "deny"
 # (atomic-polyfill, RUSTSEC-2023-0089, is in light/Cargo.lock for a target cargo-deny's graph never builds;
 # OSV-Scanner reads the lock file and excepts it in osv-scanner.toml.)
 ignore = [
-  { id = "RUSTSEC-2026-0009", reason = "time 0.3.37 (stack exhaustion parsing attacker-chosen RFC 2822 dates; fixed in 0.3.47): librustzcash6 @ 4867cf85 pins time-core =0.1.2, so light/ cannot move until librustzcash6 does. light/ parses no RFC 2822 input." },
   { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 is unmaintained (no fix exists): a build-time proc macro under getset in sapling-crypto, in the local-only tools/x4m/rust measurement tools. An unmaintained notice, no vulnerability." },
 ]
 
