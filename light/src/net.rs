@@ -273,6 +273,23 @@ mod tests {
         assert_eq!(off, YcashNetwork::devnet_regtest());
     }
 
+    /// testnet-yb-fast activates Yugen at 513,488 (ycashd `CTestNetFastParams`, koganyd
+    /// `YUGEN_FAST`): a light client past that height signs under Yugen's id, not Vault's.
+    #[test]
+    fn testnet_activates_yugen_at_513488() {
+        let net = YcashNetwork::Test;
+        assert_eq!(
+            net.branch_id_at(BlockHeight::from_u32(513_487)),
+            BranchId::Vault
+        );
+        assert_eq!(
+            net.branch_id_at(BlockHeight::from_u32(513_488)),
+            BranchId::Yugen
+        );
+        assert_eq!(u32::from(BranchId::Yugen), 0x5947_4e30);
+        assert!(BranchId::Yugen.height_range(&YcashNetwork::Main).is_none());
+    }
+
     /// PQREADY (branch 50515231, ycash6 `doc/pqready.md`) sits just before Vault. Alone it is the
     /// branch a transaction signs under up to Vault; backfilled at Vault's height (the fast
     /// testnet: both at 510,400) Vault's id is the one in force.
