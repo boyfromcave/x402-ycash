@@ -385,4 +385,26 @@ describe("LwdUtxoSource", () => {
       fake.state.branchId = "19bd2d2f";
     }
   });
+
+  it("LocalKeySigner over LwdUtxoSource past PQREADY alone: the signature commits to 50515231, not Vault's or Canopy's", async () => {
+    // PQREADY (ycash6 doc/pqready.md) activates before Vault; where it activates alone, a
+    // transaction for a block between the two signs under 0x50515231.
+    fake.state.tokens = [];
+    fake.state.utxos = [utxo("5", 500_000, 400)];
+    fake.state.branchId = "50515231";
+    try {
+      const signer = new exact.LocalKeySigner(T.encodeWif(priv, NET), new LwdUtxoSource(lwd));
+      const state = await signer.chainState();
+      expect(state.branchId).toBe(0x50515231);
+      const order = { network: NET, payTo: ADDR, amount: 100_000n, expiryHeight: state.height + 20, tip: state.height, branchId: state.branchId };
+      const tx = T.parseTx((await signer.signPayment(order)).hex);
+      const sig = T.parseScript(tx.vin[0]!.scriptSig)[0]!.data!;
+      const at = (branch: number) => T.sighashV4(tx, 0, T.hexToBytes(SCRIPT), 500_000n, T.SIGHASH.ALL, branch);
+      expect(T.verifyInputSig(sig, at(0x50515231), T.pubkeyFromPriv(priv))).toBe(true);
+      expect(T.verifyInputSig(sig, at(0x6d5b7a31), T.pubkeyFromPriv(priv))).toBe(false);
+      expect(T.verifyInputSig(sig, at(0x19bd2d2f), T.pubkeyFromPriv(priv))).toBe(false);
+    } finally {
+      fake.state.branchId = "19bd2d2f";
+    }
+  });
 });

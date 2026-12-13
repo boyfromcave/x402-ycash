@@ -37,6 +37,9 @@ impl YcashNetwork {
             nu6: None,
             nu6_1: None,
             nu6_2: None,
+            // PQREADY (branch 0x50515231, just before Vault): unset unless mirrored with
+            // `--upgrades pqready=<h>`.
+            pqready: None,
             // The Ycash Vault upgrade (branch 0x6d5b7a31): unset unless the devnet's
             // `-nuparams=6d5b7a31:<h>` is mirrored with `--upgrades vault=<h>`.
             vault: None,
@@ -84,6 +87,7 @@ impl YcashNetwork {
                 "nu6" => &mut local.nu6,
                 "nu6_1" | "nu6.1" => &mut local.nu6_1,
                 "nu6_2" | "nu6.2" => &mut local.nu6_2,
+                "pqready" | "50515231" => &mut local.pqready,
                 "vault" | "6d5b7a31" => &mut local.vault,
                 "yugen" | "59474e30" => &mut local.yugen,
                 other => return Err(format!("unknown upgrade {other:?}")),
@@ -267,6 +271,48 @@ mod tests {
             .with_upgrades("vault=103,vault=none")
             .unwrap();
         assert_eq!(off, YcashNetwork::devnet_regtest());
+    }
+
+    /// PQREADY (branch 50515231, ycash6 `doc/pqready.md`) sits just before Vault. Alone it is the
+    /// branch a transaction signs under up to Vault; backfilled at Vault's height (the fast
+    /// testnet: both at 510,400) Vault's id is the one in force.
+    #[test]
+    fn pqready_precedes_vault() {
+        assert_eq!(u32::from(BranchId::PqReady), 0x5051_5231);
+        for spec in ["pqready=103", "50515231=103"] {
+            let net = YcashNetwork::devnet_regtest().with_upgrades(spec).unwrap();
+            assert_eq!(
+                net.branch_id_at(BlockHeight::from_u32(102)),
+                BranchId::Canopy
+            );
+            assert_eq!(
+                net.branch_id_at(BlockHeight::from_u32(103)),
+                BranchId::PqReady
+            );
+        }
+        let net = YcashNetwork::devnet_regtest()
+            .with_upgrades("pqready=103,vault=110")
+            .unwrap();
+        assert_eq!(
+            net.branch_id_at(BlockHeight::from_u32(109)),
+            BranchId::PqReady
+        );
+        assert_eq!(
+            net.branch_id_at(BlockHeight::from_u32(110)),
+            BranchId::Vault
+        );
+        let same = YcashNetwork::devnet_regtest()
+            .with_upgrades("pqready=103,vault=103")
+            .unwrap();
+        assert_eq!(
+            same.branch_id_at(BlockHeight::from_u32(103)),
+            BranchId::Vault
+        );
+        assert_eq!(
+            YcashNetwork::Test.branch_id_at(BlockHeight::from_u32(510_400)),
+            BranchId::Vault
+        );
+        assert_eq!(parse_branch_id("50515231"), Some(BranchId::PqReady));
     }
 
     #[test]
