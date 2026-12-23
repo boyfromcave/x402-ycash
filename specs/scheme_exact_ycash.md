@@ -557,7 +557,8 @@ Any failure is a rejection with the reason in parentheses.
    53-character Yellowback form).
 6. **Inputs.** For every input, `gettxout(txid, n, false)` finds the coin (confirmed and unspent)
    and `gettxout(txid, n, true)` still finds it (no transaction in the mempool spends it)
-   (`invalid_exact_ycash_input_spent`). Before first submission this check is authoritative;
+   (`invalid_exact_ycash_input_spent`). A coin at a Bonsai or multisig output is refused by its
+   scriptPubKey (`invalid_exact_ycash_sighash`). Before first submission this check is authoritative;
    after the facilitator's own broadcast was accepted, the inputs are spent *by this transaction*
    and the check no longer applies.
 7. **Fee.** Σ input values (from rule 6) − Σ outputs ≥ the fee floor of

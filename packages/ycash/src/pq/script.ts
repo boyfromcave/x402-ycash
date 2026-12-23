@@ -77,6 +77,21 @@ export function pqpkhKeyId(spk: Uint8Array): PQKeyId | null {
   return { scheme: (s - OP.OP_1 + 1) as PQScheme, hash: spk.slice(1, 33) };
 }
 
+/** OP_CHECKPQMULTISIG, the last byte of a multisig output (docs/plans/yellowback-pq-multisig-spec.md of the workspace). */
+const OP_CHECKPQMULTISIG = 0xc3;
+
+/**
+ * Whether an output is one this SDK never spends from: Bonsai (`20 <hash> 53 c2`) or multisig (`20 <hash> <version> c3`).
+ *
+ * @param spk - A scriptPubKey.
+ * @returns The kind, or null for every other script.
+ */
+export function payeeOnlyKind(spk: Uint8Array): "bonsai" | "multisig" | null {
+  if (spk.length !== PQPKH_SCRIPT_SIZE || spk[0] !== 0x20) return null;
+  if (spk[34] === OP.OP_CHECKPQSIG && spk[33] === OP.OP_1 + SCHEME_BONSAI - 1) return "bonsai";
+  return spk[34] === OP_CHECKPQMULTISIG ? "multisig" : null;
+}
+
 /** A parsed chunked spend. */
 export interface PQSpend {
   scheme: PQScheme;

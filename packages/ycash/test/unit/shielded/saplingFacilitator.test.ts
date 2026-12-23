@@ -250,6 +250,9 @@ describe("SaplingExactFacilitator", () => {
       node.scriptsResult = { complete: true, errors: [] };
       const sigNone = Uint8Array.from([0x47, ...der(0x02), 0x21, ...new Uint8Array(0x21).fill(0x02)]);
       expect((await f.verify(payloadFor(req, okTx({ ...spec, vin: [{ txid: prev, vout: 0, scriptSig: sigNone }] }).hex), req)).invalidReason).toBe(ERR_SAPLING.sighash);
+      // A coin at a Bonsai output.
+      node.utxos.set(`${prev}:0`, { value: Number(AMOUNT + 1000n) / 1e8, confirmations: 3, scriptPubKey: { hex: `20${"11".repeat(32)}53c2` } } as TxOutInfo);
+      expect(await f.verify(payloadFor(req, okTx(spec).hex), req)).toMatchObject({ invalidReason: ERR_SAPLING.sighash, invalidMessage: /from a Bonsai address/ });
     });
     it("rule 10: the expiry window", async () => {
       expect((await f.verify(payloadFor(req, okTx({ expiryHeight: 0 }).hex), req)).invalidReason).toBe(ERR_SAPLING.expiry);

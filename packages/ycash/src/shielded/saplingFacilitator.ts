@@ -5,11 +5,11 @@
 // wallet RPC can decrypt an unmined transaction, plan N-2), so it is the merchant's own.
 import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyResponse } from "@x402/core/types";
 import { ASSET_YEC, YCASH_NETWORKS, type YcashNetwork } from "../constants.js";
-import { checkSighashAll } from "../exact/script.js";
+import { checkSighashAll, checkSpentScript } from "../exact/script.js";
 import { expiryWindow } from "../exact/policy.js";
 import { RPC_INVALID_ADDRESS_OR_KEY, RpcError, SendRawTransactionError, yecToZat, type BlockchainInfo, type TxOutInfo, type VerifyScriptsResult, type ZReceived } from "../node/index.js";
 import { retainUntilForExpiry, txidKey, type SettlementStore } from "../store/index.js";
-import { feeFloor, parseTx, txFee, txid as txidOf, type Tx } from "../tx/index.js";
+import { feeFloor, hexToBytes, parseTx, txFee, txid as txidOf, type Tx } from "../tx/index.js";
 import { ASSET_TRANSFER_METHOD_SAPLING, CHAIN_OF, ERR, MEMO_REGEX, SCHEME_EXACT, type ShieldedErrorReason } from "./constants.js";
 import { meetsPolicy } from "./facilitator.js";
 import { jcs } from "./jcs.js";
@@ -302,6 +302,8 @@ export class SaplingExactFacilitator {
       const confirmed = await this.config.rpc.getTxOut(prev, vout, false);
       if (!confirmed) return fail(ERR_SAPLING.inputSpent, `input ${i} (${prev}:${vout}) is unknown, unconfirmed or spent`, txid);
       if (!(await this.config.rpc.getTxOut(prev, vout, true))) return fail(ERR_SAPLING.inputSpent, `input ${i} (${prev}:${vout}) is spent by a mempool transaction`, txid);
+      const refused = checkSpentScript(hexToBytes(confirmed.scriptPubKey.hex));
+      if (refused) return fail(ERR_SAPLING.sighash, `input ${i}: ${refused}`, txid);
       values.push(yecToZat(confirmed.value));
     }
 

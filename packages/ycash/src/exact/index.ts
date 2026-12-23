@@ -6,4 +6,4 @@ export * from "./facilitator/index.js";
 export * from "./types.js";
 export * from "./errors.js";
 export * from "./policy.js";
-export { checkSighashAll, addressOfScript, addressOfScriptSig } from "./script.js";
+export { checkSighashAll, checkSpentScript, addressOfScript, addressOfScriptSig } from "./script.js";

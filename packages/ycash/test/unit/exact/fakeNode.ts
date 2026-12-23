@@ -36,9 +36,9 @@ export class FakeNode implements ExactFacilitatorRpc {
   chain = "regtest";
   tip = 300;
   yellowback = false;
-  /** The Falcon height `yed_getinfo` reports (unset: the node reports none, so the network default applies). */
   /** `getblockchaininfo.pqfeatures`; undefined: a node before beta7. */
   pqfeatures: BlockchainInfo["pqfeatures"];
+  /** The Falcon height `yed_getinfo` reports (unset: the node reports none, so the network default applies). */
   falconHeight: number | undefined;
   /** `yed_getinfo.params.fees.network` (rpcversion 8); unset: the node reports rpcversion 7, no rates. */
   networkFees: Record<string, unknown> | undefined;

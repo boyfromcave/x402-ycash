@@ -2,7 +2,7 @@
 // backends, coin selection.
 import { beforeEach, describe, expect, it } from "vitest";
 import { exact } from "../../../src/index.js";
-import { RpcError, type SignResult, type UnspentOutput } from "../../../src/node/index.js";
+import { RpcError, type BlockchainInfo, type SignResult, type UnspentOutput } from "../../../src/node/index.js";
 import { addressToScript, bytesToHex, feeFloor, parseTx, sigHashType, parseScript, txid } from "../../../src/tx/index.js";
 import { FakeNode, FakeUtxoSource, NETWORK, paymentPayload, requirements, testKey } from "./fakeNode.js";
 
@@ -119,9 +119,10 @@ class FakeWallet {
   spentInMempool = new Set<string>();
   yedCoins: { txid: string; vout: number }[] = [];
   yellowback = false;
+  pqfeatures: BlockchainInfo["pqfeatures"];
   signResults: SignResult[] = [];
   async getBlockchainInfo() {
-    return { chain: "regtest", blocks: 300, headers: 300, bestblockhash: "", consensus: { chaintip: "19bd2d2f", nextblock: "19bd2d2f" }, upgrades: {} };
+    return { chain: "regtest", blocks: 300, headers: 300, bestblockhash: "", consensus: { chaintip: "19bd2d2f", nextblock: "19bd2d2f" }, upgrades: {}, ...(this.pqfeatures ? { pqfeatures: this.pqfeatures } : {}) };
   }
   async listUnspent() {
     return this.unspent;
@@ -169,6 +170,24 @@ describe("RpcWalletSigner", () => {
     expect(create?.[2]).toBe(0);
     expect(create?.[3]).toBe(307);
     expect(create?.[1]).toEqual({ [merchant.address]: 250_000n, [testKey(5).address]: 10_000_000n - 251_000n });
+  });
+
+  it("pays a Bonsai address once its own node allows it", async () => {
+    const payTo = "rqb2f56XY1WHfWLDaGk7ros6HMDgMWUmpZMziUinmpqkctgh5Sz2X"; // vectors/pq/pq_bonsai_vectors.json, key 0
+    const req = requirements(payTo);
+    node.pqfeatures = { bonsai: { height: 100, useheight: 200, nextblock: true } };
+    node.addCoin(10_000_000n, payer.script);
+    const local = new exact.ExactYcashScheme(new exact.LocalKeySigner(payer.wif, new FakeUtxoSource(node)));
+    const hex = ((await local.createPaymentPayload(2, req)).payload as { transaction: string }).transaction;
+    const w = new FakeWallet();
+    w.unspent = [utxo("11".repeat(32), 10_000_000)];
+    w.signResults = [{ hex, complete: true }];
+    const client = new exact.ExactYcashScheme(new exact.RpcWalletSigner(w));
+    await expect(client.createPaymentPayload(2, req)).rejects.toThrow(/does not say that a Bonsai address can be paid/);
+    expect(w.calls).toEqual([]);
+    w.pqfeatures = node.pqfeatures;
+    expect((await client.createPaymentPayload(2, req)).payload).toEqual({ transaction: hex });
+    expect(w.calls.find((c) => c[0] === "createrawtransaction")?.[1]?.[1]).toMatchObject({ [payTo]: 250_000n });
   });
 
   it("skips YED-bearing coins on a Yellowback node", async () => {

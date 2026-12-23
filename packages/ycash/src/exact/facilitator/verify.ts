@@ -43,7 +43,7 @@ import {
   expiryWindow,
   resolveConfirmationPolicy,
 } from "../policy.js";
-import { addressOfScript, addressOfScriptSig, checkSighashAll } from "../script.js";
+import { addressOfScript, addressOfScriptSig, checkSighashAll, checkSpentScript } from "../script.js";
 import { SCHEME_EXACT, type ExactYcashTransparentPayload } from "../types.js";
 
 /** The RPCs the facilitator reads (and, in settle, `sendrawtransaction`). Any `YcashRpc` fits. */
@@ -259,9 +259,12 @@ export async function verifyTransparent(
     const confirmed = await rpc.getTxOut(txid, vout, false);
     if (!confirmed) return fail(ERR_INPUT_SPENT, `input ${i} (${txid}:${vout}) is unknown, unconfirmed or spent`);
     if (!(await rpc.getTxOut(txid, vout, true))) return fail(ERR_INPUT_SPENT, `input ${i} (${txid}:${vout}) is spent by a mempool transaction`);
+    const spk = hexToBytes(confirmed.scriptPubKey.hex);
+    const refused = checkSpentScript(spk);
+    if (refused) return fail(ERR_SIGHASH, `input ${i}: ${refused}`);
     values.push(yecToZat(confirmed.value));
-    if (pqpkhKeyId(hexToBytes(confirmed.scriptPubKey.hex))) pqInput = true;
-    if (i === 0) payer = payerOf(hexToBytes(confirmed.scriptPubKey.hex), s);
+    if (pqpkhKeyId(spk)) pqInput = true;
+    if (i === 0) payer = payerOf(spk, s);
   }
 
   // Rule 4Y, the node's half: the overlay decodes the same TRANSFER (plan Y-9).

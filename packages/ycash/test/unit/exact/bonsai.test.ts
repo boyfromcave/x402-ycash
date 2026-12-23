@@ -25,7 +25,7 @@ interface BonsaiVectors {
 interface MultisigVectors {
   format: string;
   policies: { addresses: Record<Chain, string> }[];
-  sigops: { name: string; scriptSig: string }[];
+  sigops: { name: string; scriptSig: string; scriptPubKey: string }[];
 }
 const bonsaiFile = file("pq_bonsai_vectors.json");
 const multisigFile = file("pq_multisig_static.json");
@@ -102,6 +102,13 @@ describe("a Bonsai payTo", () => {
     }
   });
 
+  it("chainStateOf takes the node's word for the next block, and no answer means no", () => {
+    const info = { chain: "regtest", blocks: 300, consensus: { nextblock: "19bd2d2f" } };
+    const state = { chain: "regtest", height: 300, branchId: 0x19bd2d2f };
+    expect(exact.chainStateOf({ ...info, pqfeatures: feature(true) })).toEqual({ ...state, bonsaiUsable: true });
+    for (const no of [{ pqfeatures: feature(false) }, { pqfeatures: {} }, {}]) expect(exact.chainStateOf({ ...info, ...no })).toEqual(state);
+  });
+
   it("an ordinary payment asks nothing of a node without pqfeatures", async () => {
     const plain = requirements(testKey(2).address, "250000", { confirmationPolicy: { confirmations: 1 } });
     const hex = ((await client().createPaymentPayload(2, plain)).payload as { transaction: string }).transaction;
@@ -147,5 +154,29 @@ describe("what stays refused", () => {
     const tx = newTx({ vin: [{ prevout: coin, scriptSig: hexToBytes(bonsai.spends[0]!.scriptSig), sequence: SEQUENCE_FINAL }], vout: [{ value: 250_000n, scriptPubKey: merchant.script }], expiryHeight: node.tip + 5 });
     const req = requirements(merchant.address, "250000", { confirmationPolicy: { confirmations: 1 } });
     expect(await facilitator.verify(paymentPayload(req, serializeTxHex(tx)), req)).toMatchObject({ isValid: false, invalidReason: exact.ERR_SIGHASH, invalidMessage: "input 0: a payment from a Bonsai address is not accepted" });
+  });
+
+  it("the spent output decides, whatever the form of the scriptSig", async () => {
+    const merchant = testKey(2);
+    const req = requirements(merchant.address, "250000", { confirmationPolicy: { confirmations: 1 } });
+    // a push shaped like a DER signature with SIGHASH_ALL, before the spend's own items
+    const der = Uint8Array.from([0x30, 6, 2, 1, 1, 2, 1, 1, 1]);
+    for (const [script, spend, message] of [
+      [key.script, bonsai.spends[0]!.scriptSig, "input 0: a payment from a Bonsai address is not accepted"],
+      [multisig.sigops[0]!.scriptPubKey, multisig.sigops[0]!.scriptSig, "input 0: a payment from a shared (multisig) address is not accepted"],
+    ] as const) {
+      const scriptSig = Uint8Array.from([der.length, ...der, ...hexToBytes(spend)]);
+      expect(exact.checkSighashAll(scriptSig)).toBeNull();
+      const node = new FakeNode();
+      const facilitator = new exact.ExactYcashFacilitatorScheme(node, { settlementStore: new InMemorySettlementStore(), confirmationTimeoutMs: 0 });
+      const tx = newTx({ vin: [{ prevout: node.addCoin(1_000_000n, hexToBytes(script)), scriptSig, sequence: SEQUENCE_FINAL }], vout: [{ value: 250_000n, scriptPubKey: merchant.script }], expiryHeight: node.tip + 5 });
+      expect(await facilitator.verify(paymentPayload(req, serializeTxHex(tx)), req)).toMatchObject({ isValid: false, invalidReason: exact.ERR_SIGHASH, invalidMessage: message });
+      expect(node.calls).not.toContain("signrawtransaction");
+    }
+  });
+
+  it("every other output form stays spendable", () => {
+    const hash = "11".repeat(32);
+    for (const spk of [bytesToHex(testKey(1).script), `a914${"11".repeat(20)}87`, `20${hash}51c2`, `20${hash}52c2`, ""]) expect(exact.checkSpentScript(hexToBytes(spk))).toBeNull();
   });
 });
