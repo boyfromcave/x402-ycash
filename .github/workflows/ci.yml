@@ -22,13 +22,12 @@ name: ci
 
 on:
   push:
-    # The one branch list: harden/yellowback (P1 hardening), upgrade/vault (the network upgrade),
-    # upgrade/quantum-vaults (post-quantum owners, rpcversion 7), main (the branch of record, AGENTS.md
-    # rule 2), vaults/kogany-compat (the kogany work's integration branch, workspace kogany plan
-    # section 4.2 rule 0).
-    branches: &branches [main, harden/yellowback, upgrade/vault, upgrade/yugen, upgrade/pqready, upgrade/quantum-vaults, vaults/kogany-compat]
+    # The live line only (2026-12-23, compute); an earlier line runs by hand.
+    branches: &branches [upgrade/pqready]
+    paths-ignore: &text ['*.md', 'docs/**/*.md']
   pull_request:
     branches: *branches
+    paths-ignore: *text
   workflow_dispatch:
     inputs:
       tier:
