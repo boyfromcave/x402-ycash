@@ -13,6 +13,7 @@ import {
   YED_MIN_OUTPUT_CENTS,
   type YcashNetwork,
 } from "../constants.js";
+import { SCHEME_BONSAI } from "../pq/scheme.js";
 import { pqDustThreshold } from "../pq/script.js";
 import { decodeAddress, isYedKind } from "../tx/index.js";
 import { ATM_SAPLING, ATM_SAPLING_PROOF, ATM_TRANSPARENT, FLOW_AUTHORIZATION, type ConfirmationPolicy } from "./types.js";
@@ -147,7 +148,8 @@ export function checkTransparentYecRequirements(req: PaymentRequirements): strin
   if (!Number.isSafeInteger(req.maxTimeoutSeconds) || req.maxTimeoutSeconds <= 0) return "maxTimeoutSeconds must be a positive integer";
   try {
     // The network comes from the requirements, never from the address (plan X-F1).
-    const d = decodeAddress(req.payTo, req.network);
+    // A Bonsai payee passes here; whether it can be paid in the next block is asked of the node (bonsaiProblem).
+    const d = decodeAddress(req.payTo, req.network, { bonsai: true });
     if (isYedKind(d.kind)) return "a YEC payTo must be a transparent address";
     // A post-quantum (sq…) payee's output is dust below its own threshold: its spend is ≈ 8 KB (SLH-DSA).
     if (d.scheme !== undefined && BigInt(req.amount) < pqDustThreshold(d.scheme)) {
@@ -157,6 +159,20 @@ export function checkTransparentYecRequirements(req: PaymentRequirements): strin
     return `invalid payTo: ${(e as Error).message}`;
   }
   return null;
+}
+
+/**
+ * Why a YEC `payTo` cannot be paid yet: a Bonsai address, unless the node says it can be in the next block.
+ * Call it after the form checks.
+ *
+ * @param req - A requirement that passed {@link checkTransparentRequirements}.
+ * @param usable - Whether the node's `pqfeatures.bonsai.nextblock` is true.
+ * @returns A reason string, or null.
+ */
+export function bonsaiProblem(req: PaymentRequirements, usable: boolean): string | null {
+  if (usable || req.asset !== ASSET_YEC || !isYcashNetwork(req.network)) return null;
+  if (decodeAddress(req.payTo, req.network, { bonsai: true }).scheme !== SCHEME_BONSAI) return null;
+  return `payTo ${req.payTo}: the node does not say that a Bonsai address can be paid in the next block (getblockchaininfo pqfeatures.bonsai.nextblock)`;
 }
 
 /**

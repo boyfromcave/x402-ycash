@@ -37,6 +37,12 @@ Copied byte for byte from the node, never regenerated here: `pq_vectors.json` fr
   every invalid one (`packages/ycash/test/unit/pq.address.vectors.test.ts`, `python/tests/unit/test_pq_address_vectors.py`,
   which also pin the hash).
 
+- `pq_bonsai_vectors.json` = `src/test/data/pq_bonsai_vectors.json` of ycash6 at `fcb4dd35d` (beta7; sha256 `f58582c7…3161e4`): Bonsai
+  (scheme 3) keys, addresses, spends and refused addresses. x402 takes a Bonsai address as a payee only.
+- `pq_multisig_static.json` = `scripts/data/pq_multisig_static.json` of the workspace repository at `9ecbaa7` (beta7; sha256
+  `d027bf3c…b211d7`): used for the multisig addresses and scriptSigs x402 refuses. Both files' hashes are pinned in
+  `packages/ycash/test/unit/exact/bonsai.test.ts`.
+
 `yed/transfer_v3.json` is generated from the node tree's test framework (`gen_transfer_v3.py`), last
 at ycash-dd `upgrade/vault` `8af82551b` (identical to the `aa0fd3812` output but for its `source`): the
 MINT is payload version 4 there (its owner scheme ‖ keyHash), every other type stays version 3 (C-1).

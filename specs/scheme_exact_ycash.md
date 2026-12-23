@@ -61,7 +61,7 @@ transactions.
 
 | `asset` | Atomic unit | `amount` | Recipient (`payTo`) |
 |---|---|---|---|
-| `YEC` | zatoshi | positive decimal integer string, ≥ 54 for `transparent` (the dust threshold of a P2PKH output) | `transparent`: a transparent address; `sapling-proof`: a Sapling address |
+| `YEC` | zatoshi | positive decimal integer string, ≥ 54 for `transparent` (the dust threshold of a P2PKH output; a post-quantum payee has a higher one, below) | `transparent`: a transparent address; `sapling-proof`: a Sapling address |
 | `YED` | cent | decimal integer string in [100, 10000000] ($1.00 to $100,000) | a Yellowback address |
 
 Assets are symbols, not contract ids: neither asset has a contract address. Address forms per
@@ -72,6 +72,7 @@ network:
 | transparent P2PKH / P2SH | `s1…` / `s2…` or `s3…` | `sm…` / `s2…` | `sm…` / `s2…` |
 | Yellowback (YED), a P2PKH holder: version ‖ 20-byte key hash, 35 characters | `yb…` (`1F DD`) | `yt…` (`20 07`) | `yr…` (`20 02`) |
 | Yellowback (YED), a post-quantum holder: version ‖ scheme ‖ 32-byte key hash, 53 characters | `yb…` (`56 AB`) | `yt…` (`57 1E`) | `yr…` (`57 10`) |
+| Bonsai YEC (`TX_PQPKH`, scheme 3; below), 53 characters | refused | `tqb…` (`4F 64 A1`) | `rqb…` (`4C 54 77`) |
 | post-quantum YEC (`TX_PQPKH`), 53 characters | `sq…` (`4D D9`) | `tq…` (`4F 61`) | `rq…` (`4C 51`) |
 | Sapling | `ys1…` | `ytestsapling1…` | `yregtestsapling1…` |
 
@@ -85,6 +86,23 @@ other than 1 or 2. The `sq…` form is the same script for plain YEC (D-Q-20); a
 Yellowback address of either form, never `sq…`. A YEC `payTo` MAY be `sq…`; its output is dust below
 the post-quantum threshold (2,406 zatoshis for SLH-DSA at the default relay fee, the node's
 `GetPQDustThreshold`), and a client MUST refuse a smaller `amount` to it.
+
+**Bonsai payees** (ycashd and koganyd 6.25.0-beta7, test networks only). A YEC `payTo` of the `transparent`
+method MAY be a Bonsai address: scheme `0x03`, script `20 <keyHash:32> 53 c2`, the 3-byte version
+`4F 64 A1` (`tqb…`) on testnet and `4C 54 77` (`rqb…`) on regtest, then the 32-byte key hash.
+
+- **Amount.** At least 2,394 zatoshis, the dust threshold of its output at the default relay fee; a
+  client and a facilitator MUST refuse less.
+- **When.** Only while the node answers `getblockchaininfo.pqfeatures.bonsai.nextblock: true`:
+  before that, nodes do not relay a Bonsai output. Client and facilitator each ask their
+  own node for every payment, before signing and in `verify`, and MUST refuse otherwise. A missing
+  `pqfeatures` or `bonsai` object (an older node, a network without a Bonsai height) means no, and so
+  does a source that cannot tell, such as lightwalletd.
+- **Refused always.** A Bonsai address on mainnet (`sqb…`, which has no Bonsai height); YED to a Bonsai
+  address (a YED form of it does not exist); a channel or a refund to one; a payment whose inputs
+  spend a Bonsai output, a multisig output or carry a shared post-quantum signature (hash type
+  `0x11`, or an input with an empty scriptSig); a multisig `payTo` (`sqk…`, `tqk…`, `rqk…`). Rule 5 is
+  unchanged: every input carries its own SIGHASH_ALL signature.
 
 **YED and the Falcon height.** The node reports its Falcon height F in
 `yed_getinfo.params.pq.falconHeight` (-1: never; 0 on mainnet and testnet, where Falcon is live from
@@ -539,7 +557,8 @@ Any failure is a rejection with the reason in parentheses.
    53-character Yellowback form).
 6. **Inputs.** For every input, `gettxout(txid, n, false)` finds the coin (confirmed and unspent)
    and `gettxout(txid, n, true)` still finds it (no transaction in the mempool spends it)
-   (`invalid_exact_ycash_input_spent`). Before first submission this check is authoritative;
+   (`invalid_exact_ycash_input_spent`). A coin at a Bonsai or multisig output is refused by its
+   scriptPubKey (`invalid_exact_ycash_sighash`). Before first submission this check is authoritative;
    after the facilitator's own broadcast was accepted, the inputs are spent *by this transaction*
    and the check no longer applies.
 7. **Fee.** Σ input values (from rule 6) − Σ outputs ≥ the fee floor of

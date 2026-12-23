@@ -1,5 +1,6 @@
 // Result shapes of the ycashd RPCs the SDK reads. Only the fields the SDK uses are typed; both
 // lines return more (6.21.0's decoderawtransaction adds `authdigest`, plan §6.2), which is ignored.
+import type { PQFeaturesInfo } from "../pq/scheme.js";
 
 export type NodeLine = "v4" | "v6" | "unknown";
 
@@ -40,6 +41,8 @@ export interface BlockchainInfo {
     nextblock: string;
   };
   upgrades: Record<string, { name: string; activationheight: number; status: string; info?: string }>;
+  /** The beta7 features' heights: absent on an older node; an entry is absent where the network has no height. */
+  pqfeatures?: PQFeaturesInfo["pqfeatures"];
 }
 
 export interface ScriptPubKey {

@@ -6,9 +6,10 @@
 // - the chunked spend: `<sig_1>…<sig_s> <s> <pk_1>…<pk_p> <p>`, the hash type on the signature's
 //   last byte; every chunk but the last is exactly 520 bytes; s and p are OP_1..OP_16. SLH-DSA:
 //   s = 16 (15 × 520 + 57), p = 1 (32). Falcon: s = 2 (520 + 147), p = 2 (520 + 377).
+// - Bonsai (scheme 3, beta7) has the same output with OP_3; it is a payee only (pqpkhKeyId does not return it).
 import { equalBytes } from "../tx/bytes.js";
 import { OP, buildScript, type ScriptChunk, type ScriptItem } from "../tx/script.js";
-import { MAX_CHUNK, isKnownScheme, keyHash, pubKeySize, schemeOfPubKeyLength, sigSize, type PQKeyId, type PQScheme } from "./scheme.js";
+import { BONSAI_PUBKEY_SIZE, BONSAI_SIG_SIZE, MAX_CHUNK, SCHEME_BONSAI, isPlainScheme, keyHash, pubKeySize, schemeOfPubKeyLength, sigSize, type PQKeyId, type PQScheme, type PlainPQKeyId, type PlainPQScheme } from "./scheme.js";
 
 /** The size of a TX_PQPKH scriptPubKey. */
 export const PQPKH_SCRIPT_SIZE = 35;
@@ -44,25 +45,27 @@ export function pqSpendItems(pk: Uint8Array, sigWithHashType: Uint8Array): Scrip
  * @param scheme - The scheme.
  * @returns The bytes the pushes take in a scriptSig.
  */
-export function pqSpendSize(scheme: PQScheme): number {
-  return buildScript(pqSpendItems(new Uint8Array(pubKeySize(scheme)), new Uint8Array(sigSize(scheme) + 1))).length;
+export function pqSpendSize(scheme: PlainPQScheme): number {
+  const [pk, sig] = scheme === SCHEME_BONSAI ? [BONSAI_PUBKEY_SIZE, BONSAI_SIG_SIZE] : [pubKeySize(scheme), sigSize(scheme)];
+  return buildScript(pqSpendItems(new Uint8Array(pk), new Uint8Array(sig + 1))).length;
 }
 
 /**
  * The TX_PQPKH scriptPubKey.
  *
  * @param id - The key id.
- * @returns `20 <hash> 51|52 c2`.
+ * @returns `20 <hash> 51|52|53 c2`.
  * @throws Error for an unknown scheme or a hash that is not 32 bytes.
  */
-export function pqpkhScript(id: PQKeyId): Uint8Array {
-  if (!isKnownScheme(id.scheme)) throw new Error(`unknown post-quantum scheme ${id.scheme}`);
+export function pqpkhScript(id: PlainPQKeyId): Uint8Array {
+  if (!isPlainScheme(id.scheme)) throw new Error(`unknown post-quantum scheme ${id.scheme}`);
   if (id.hash.length !== 32) throw new Error("a post-quantum key hash is 32 bytes");
   return buildScript([id.hash, OP.OP_1 + id.scheme - 1, OP.OP_CHECKPQSIG]);
 }
 
 /**
- * The key id of an exact TX_PQPKH (the node's Solver match: 35 bytes, a 32-byte push, OP_1|OP_2, OP_CHECKPQSIG).
+ * The key id of an exact TX_PQPKH of a scheme that may hold YED or open a channel (35 bytes, a 32-byte push,
+ * OP_1|OP_2, OP_CHECKPQSIG). A Bonsai output (OP_3) gives null.
  *
  * @param spk - A scriptPubKey.
  * @returns The key id, or null when `spk` is not TX_PQPKH.
@@ -72,6 +75,21 @@ export function pqpkhKeyId(spk: Uint8Array): PQKeyId | null {
   const s = spk[33];
   if (s !== OP.OP_1 && s !== OP.OP_2) return null;
   return { scheme: (s - OP.OP_1 + 1) as PQScheme, hash: spk.slice(1, 33) };
+}
+
+/** OP_CHECKPQMULTISIG, the last byte of a multisig output (docs/plans/yellowback-pq-multisig-spec.md of the workspace). */
+const OP_CHECKPQMULTISIG = 0xc3;
+
+/**
+ * Whether an output is one this SDK never spends from: Bonsai (`20 <hash> 53 c2`) or multisig (`20 <hash> <version> c3`).
+ *
+ * @param spk - A scriptPubKey.
+ * @returns The kind, or null for every other script.
+ */
+export function payeeOnlyKind(spk: Uint8Array): "bonsai" | "multisig" | null {
+  if (spk.length !== PQPKH_SCRIPT_SIZE || spk[0] !== 0x20) return null;
+  if (spk[34] === OP.OP_CHECKPQSIG && spk[33] === OP.OP_1 + SCHEME_BONSAI - 1) return "bonsai";
+  return spk[34] === OP_CHECKPQMULTISIG ? "multisig" : null;
 }
 
 /** A parsed chunked spend. */
@@ -140,6 +158,32 @@ export function parsePQSpend(cs: readonly ScriptChunk[]): PQSpend | null {
 }
 
 /**
+ * Whether the chunks are a Bonsai (scheme 3) spend, by their sizes: 7,813 signature bytes and a 40-byte key.
+ *
+ * @param cs - The scriptSig's chunks.
+ * @returns True for `<16 chunks> OP_16 <pk> OP_1`.
+ */
+export function isBonsaiSpend(cs: readonly ScriptChunk[]): boolean {
+  const s = smallInt(cs[cs.length - 3]);
+  if (smallInt(cs[cs.length - 1]) !== 1 || s === undefined || cs.length !== s + 3) return false;
+  return cs[cs.length - 2]?.data?.length === BONSAI_PUBKEY_SIZE && joinChunks(cs.slice(0, s))?.length === BONSAI_SIG_SIZE + 1;
+}
+
+/**
+ * Whether the chunks are a Falcon multisig spend, by their shape: 4k pushes, then the policy `k ‖ n ‖ n × 32`
+ * (the workspace's docs/plans/yellowback-pq-multisig-spec.md §3.3).
+ *
+ * @param cs - The scriptSig's chunks.
+ * @returns True for a multisig spend's shape.
+ */
+export function isMultisigSpend(cs: readonly ScriptChunk[]): boolean {
+  const policy = cs[cs.length - 1]?.data;
+  if (!policy || policy.length < 34) return false;
+  const [k, n] = policy as unknown as [number, number];
+  return k >= 1 && k <= n && n <= 16 && policy.length === 2 + 32 * n && cs.length === 4 * k + 1 && cs.every((c) => c.data !== undefined);
+}
+
+/**
  * Whether a parsed spend is by the key `id` names (SHA256(scheme ‖ pk) = hash).
  *
  * @param spend - The parsed spend.
@@ -171,12 +215,12 @@ const MIN_RELAY_FEE_PER_KB = 100;
 /**
  * The dust threshold of a TX_PQPKH output at the default relay fee, as the node's
  * GetPQDustThreshold computes it: 3 × the relay fee of the output plus the input that spends it
- * (outpoint, sequence, the scriptSig's compact size and the chunked spend). SLH-DSA 2,406, Falcon 498.
+ * (outpoint, sequence, the scriptSig's compact size and the chunked spend). SLH-DSA 2,406, Falcon 498, Bonsai 2,394.
  *
  * @param scheme - The output's scheme.
  * @returns The least non-dust value, zatoshis.
  */
-export function pqDustThreshold(scheme: PQScheme): bigint {
+export function pqDustThreshold(scheme: PlainPQScheme): bigint {
   const ss = pqSpendSize(scheme);
   const input = 40 + (ss > 252 ? 3 : 1) + ss;
   const output = 8 + 1 + PQPKH_SCRIPT_SIZE;

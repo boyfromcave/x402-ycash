@@ -36,6 +36,8 @@ export class FakeNode implements ExactFacilitatorRpc {
   chain = "regtest";
   tip = 300;
   yellowback = false;
+  /** `getblockchaininfo.pqfeatures`; undefined: a node before beta7. */
+  pqfeatures: BlockchainInfo["pqfeatures"];
   /** The Falcon height `yed_getinfo` reports (unset: the node reports none, so the network default applies). */
   falconHeight: number | undefined;
   /** `yed_getinfo.params.fees.network` (rpcversion 8); unset: the node reports rpcversion 7, no rates. */
@@ -84,7 +86,7 @@ export class FakeNode implements ExactFacilitatorRpc {
 
   async getBlockchainInfo(): Promise<BlockchainInfo> {
     this.calls.push("getblockchaininfo");
-    return { chain: this.chain, blocks: this.tip, headers: this.tip, bestblockhash: "", consensus: { chaintip: "19bd2d2f", nextblock: "19bd2d2f" }, upgrades: {} };
+    return { chain: this.chain, blocks: this.tip, headers: this.tip, bestblockhash: "", consensus: { chaintip: "19bd2d2f", nextblock: "19bd2d2f" }, upgrades: {}, ...(this.pqfeatures ? { pqfeatures: this.pqfeatures } : {}) };
   }
 
   async getBlockCount(): Promise<number> {
@@ -250,6 +252,7 @@ export class FakeUtxoSource implements UtxoSource {
       chain: this.node.chain, height: this.node.tip, branchId: BRANCH_ID,
       ...(this.node.falconHeight !== undefined ? { falconHeight: this.node.falconHeight } : {}),
       ...(networkFees ? { networkFees } : {}),
+      ...(this.node.pqfeatures?.bonsai?.nextblock ? { bonsaiUsable: true } : {}),
     };
   }
   async listTokens(address: string): Promise<TokenCoin[]> {

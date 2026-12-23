@@ -2,6 +2,7 @@
 import { YCASH_MAINNET, YCASH_REGTEST, YCASH_TESTNET, type YcashNetwork } from "../../constants.js";
 import { readFalconHeight, type FalconHeightSource } from "../../channel/falcon.js";
 import type { YedInfo } from "../../node/types.js";
+import { bonsaiUsable, type PQFeaturesInfo } from "../../pq/scheme.js";
 import { readNetworkFees, type NetworkFees, type OutPoint } from "../../tx/index.js";
 
 /** What the client sees of the chain: the tip it counts expiry from, and the branch id it signs at. */
@@ -16,6 +17,8 @@ export interface ChainState {
    * ask it; absent: the network's default (0 on mainnet and testnet, never on regtest).
    */
   falconHeight?: number;
+  /** The node says a Bonsai payTo can be paid in the next block. Absent: no, or the source cannot tell (lightwalletd). */
+  bonsaiUsable?: boolean;
   /**
    * The node's network fee rates (`yed_getinfo.params.fees.network`, rpcversion 8), read fresh: a YED
    * payment pays the Yellowback rate by size. Absent (an older node, no overlay): the S-6 floor.
@@ -80,15 +83,16 @@ export interface YcashClientSigner {
  * @param info.blocks - The tip height.
  * @param info.consensus - The consensus section.
  * @param info.consensus.nextblock - The next block's branch id, hex.
+ * @param info.pqfeatures - The beta7 features' heights, absent on an older node.
  * @returns The chain state.
  */
-export function chainStateOf(info: { chain: string; blocks: number; consensus: { nextblock: string } }): ChainState {
-  return { chain: info.chain, height: info.blocks, branchId: parseInt(info.consensus.nextblock, 16) >>> 0 };
+export function chainStateOf(info: { chain: string; blocks: number; consensus: { nextblock: string } } & PQFeaturesInfo): ChainState {
+  return { chain: info.chain, height: info.blocks, branchId: parseInt(info.consensus.nextblock, 16) >>> 0, ...(bonsaiUsable(info) ? { bonsaiUsable: true } : {}) };
 }
 
 /** A node view for {@link chainStateWithFalcon}. */
 export interface ChainStateRpc {
-  getBlockchainInfo(): Promise<{ chain: string; blocks: number; consensus: { nextblock: string } }>;
+  getBlockchainInfo(): Promise<{ chain: string; blocks: number; consensus: { nextblock: string } } & PQFeaturesInfo>;
   yedGetInfo?(): Promise<YedInfo>;
 }
 

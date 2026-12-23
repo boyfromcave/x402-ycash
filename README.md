@@ -55,6 +55,11 @@ it later (`-pqfalconheight`) to test both regimes. The SDKs follow the node's re
   a post-quantum form too (`sq…` / `tq…` / `rq…`). The third character names the scheme (decision
   D-9, one 3-byte version per network, coin and scheme): `ybf…`/`sqf…` Falcon (FN-DSA-512),
   `ybs…`/`sqs…` SLH-DSA. The earlier form (`yb5…`, `sq4…`) is refused.
+- **Bonsai** (beta7, test networks only; `tqb…`/`rqb…`) can be the `payTo` of an `exact` YEC payment in the TypeScript
+  SDK, once the node says `getblockchaininfo.pqfeatures.bonsai.nextblock: true`; until then client and facilitator refuse it.
+  A client that reads the chain through lightwalletd cannot ask, so it refuses. Not taken: YED, channels and refunds to a
+  Bonsai address, a payment from one, a shared post-quantum signature, and multisig addresses (`sqk…`/`tqk…`/`rqk…`). The
+  Python SDK refuses Bonsai addresses.
 - **A key-held Falcon YED signer.** An agent that holds its own keys keeps a Falcon YED key beside
   its WIF key: `AGENT_YED_KEY` / `AGENT_YED_KEY_FILE` for the agent, `--yed-key-file` /
   `X402_YED_KEY_FILE` for the CLI (`x402-ycash yed-key new FILE` writes one, mode 0600). YED is paid
