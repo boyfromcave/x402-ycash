@@ -4,7 +4,7 @@ name: secops
 # scanning (category = the tool) or a table to the run summary, and never opens a PR or an issue.
 #
 #   zizmor       every workflow and .github/dependabot.yml, default persona; fails on any finding
-#   gitleaks     PR: the PR's own commits, fails on a new leak; push / nightly / dispatch: full history
+#   gitleaks     PR: the PR's own commits, fails on a new leak; weekly / dispatch: full history
 #   osv-scanner  every lockfile (package-lock.json, light/ and tools/x4m/rust/ Cargo.lock, the
 #                tools/x4m/lwdprobe go.mod, python/requirements-lock.txt, contrib/**/requirements*.txt);
 #                fails on a known vulnerability not excepted in osv-scanner.toml (reason + ignoreUntil)
@@ -18,13 +18,13 @@ name: secops
 # Every tool is installed at an exact version: zizmor, pip-audit and semgrep from hash-locked
 # requirements (contrib/secops/, contrib/semgrep/), gitleaks, osv-scanner and cargo-deny as release
 # binaries checked against the sha256 recorded below; npm is the one setup-node installs.
-# Nightly at 03:43 UTC, off semgrep's 02:17.
+# Weekly, Thursdays at 03:43 UTC.
 on:
+  # Compute (2026-12-23): every pull request, and once a week for newly published advisories (the days are
+  # spread over the repositories). No push run: the pull request was scanned.
   pull_request:
-  push:
-    branches: [ upgrade/vault, upgrade/yugen, upgrade/pqready]
   schedule:
-    - cron: '43 3 * * *'
+    - cron: '43 3 * * 4'
   workflow_dispatch:
 
 permissions: {}
@@ -81,7 +81,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          fetch-depth: 0  # the full history (nightly) or the PR's commits
+          fetch-depth: 0  # the full history (weekly) or the PR's commits
           persist-credentials: false
       - name: Install gitleaks ${{ env.GITLEAKS_VERSION }} (sha256-checked)
         run: |
