@@ -7,30 +7,6 @@
 # ycash-dd) has no open advisory: certifi, mcp and opentelemetry-* are overridden there to fixed
 # versions (contrib/semgrep/security-overrides.txt), so it needs no entry here.
 
-# --- package-lock.json: the test runner (dev dependencies only; `npm audit --omit=dev` is clean). The fixes
-# are in vitest 4 (a major version, a test-suite migration of its own); vite 7.3.7 is fixed in this lock, and
-# minimatch is 11.0.10 under @typescript-eslint/typescript-estree and eslint-plugin-sonarjs (package.json overrides).
-
-[[IgnoredVulns]]
-id = "GHSA-82fw-gwwq-j7x9"  # vitest / @vitest/mocker 3.2.7, fixed in 4.1.11
-ignoreUntil = 2026-12-22T00:00:00Z
-reason = "File read through @vitest/mocker's redirect mock, reachable only through vitest's browser-mode/UI server. This repository runs `vitest run` (no server, no browser mode) on its own test files, in CI and on developer machines; vitest never ships. Fix: move to vitest 4."
-
-[[IgnoredVulns]]
-id = "GHSA-qxg6-89mg-rqv8"  # @vitest/mocker 3.2.7, fixed in 4.1.12
-ignoreUntil = 2026-12-22T00:00:00Z
-reason = "Code injection through unauthenticated manual-mock registration on vitest's dev server, which `vitest run` does not start. Dev-only; fix with vitest 4."
-
-[[IgnoredVulns]]
-id = "GHSA-5gmw-xhrv-c9v3"  # tinypool 1.1.1 (vitest 3's worker pool), fixed in 2.1.1
-ignoreUntil = 2026-12-22T00:00:00Z
-reason = "A prototype-pollution gadget in worker options: it needs an attacker who can already pollute Object.prototype inside the test process. Dev-only (vitest's pool); fix with vitest 4."
-
-[[IgnoredVulns]]
-id = "GHSA-85c8-ppgw-ccpr"  # tinypool 1.1.1, fixed in 2.1.2
-ignoreUntil = 2026-12-22T00:00:00Z
-reason = "Same class as GHSA-5gmw-xhrv-c9v3 (prototype-pollution gadget in run() options). Dev-only; fix with vitest 4."
-
 # --- package-lock.json, production: zod 3 under @x402/core (also in contrib/secops/npm-audit-exceptions.json).
 
 [[IgnoredVulns]]
