@@ -5,7 +5,7 @@ import { ASSET_YEC, ASSET_YED, type YcashNetwork } from "../../constants.js";
 import { addressToScript, equalBytes, parseTx, type Tx } from "../../tx/index.js";
 import { DEFAULT_FALCON_HEIGHT, isFalconActiveAt, yedHolderProblem } from "../../channel/falcon.js";
 import { findPayload, isFindPayloadFailure, validateTransferAssignments } from "../../yed/index.js";
-import { chainOfNetwork, isYcashNetwork, checkTransparentMethod, checkTransparentRequirements, clientExpiryHeight, DUST_ZAT, resolveConfirmationPolicy } from "../policy.js";
+import { bonsaiProblem, chainOfNetwork, isYcashNetwork, checkTransparentMethod, checkTransparentRequirements, clientExpiryHeight, DUST_ZAT, resolveConfirmationPolicy } from "../policy.js";
 import { SCHEME_EXACT, type ExactYcashTransparentPayload } from "../types.js";
 import type { SignedPayment, YcashClientSigner } from "./signer.js";
 
@@ -80,6 +80,9 @@ export class ExactYcashScheme implements SchemeNetworkClient {
     const chain = await this.signer.chainState();
     if (chain.chain !== chainOfNetwork(network)) throw new Error(`the signer's node runs ${chain.chain}, the requirements name ${network}`);
 
+    const early = bonsaiProblem(requirements, chain.bonsaiUsable === true);
+    if (early) throw new Error(early);
+
     const expiryHeight = clientExpiryHeight(chain.height, requirements.maxTimeoutSeconds);
     const base = { network, payTo: requirements.payTo, expiryHeight, tip: chain.height, branchId: chain.branchId };
     // The Falcon height (TOK-PQ): from it a YED payTo must be a Falcon TX_PQPKH holder; below it a
@@ -97,7 +100,7 @@ export class ExactYcashScheme implements SchemeNetworkClient {
 
     // A signer is pluggable: check its tx has the shape the facilitator will demand.
     const tx = parseTx(signed.hex);
-    const payTo = addressToScript(requirements.payTo, network);
+    const payTo = addressToScript(requirements.payTo, network, { bonsai: !yed });
     const hits = tx.vout.flatMap((o, n) => (equalBytes(o.scriptPubKey, payTo) ? [n] : []));
     if (hits.length !== 1) throw new Error("signer built a transaction that does not pay payTo exactly once");
     const payToVout = hits[0] as number;

@@ -82,7 +82,7 @@ export class RpcWalletSigner implements YcashClientSigner {
    * @throws The last error once the retries are exhausted.
    */
   async signPayment(order: PaymentOrder): Promise<SignedPayment> {
-    const payToScript = addressToScript(order.payTo, order.network);
+    const payToScript = addressToScript(order.payTo, order.network, { bonsai: true });
     const change = this.options.changeAddress ?? (await this.rpc.call<string>("getrawchangeaddress"));
     const changeScript = addressToScript(change, order.network);
     const excluded = new Set<string>();
@@ -97,7 +97,7 @@ export class RpcWalletSigner implements YcashClientSigner {
         if (sel.change > 0n) outputs[change] = sel.change;
         const unsigned = await this.rpc.createRawTransaction(inputs, outputs, 0, order.expiryHeight);
         const signed = await this.rpc.signRawTransactionWithWallet(unsigned);
-        // signrawtransaction signs SIGHASH_ALL by default, the hash type the binding requires.
+        // signrawtransaction signs SIGHASH_ALL by default, the hash type the binding requires: never PQSHARED (rule 5).
         if (signed.complete) return { hex: signed.hex, txid: txid(signed.hex), inputs };
         for (const e of signed.errors ?? []) excluded.add(`${e.txid}:${e.vout}`);
         lastError = new Error(`signrawtransaction incomplete: ${(signed.errors ?? []).map((e) => e.error).join("; ")}`);

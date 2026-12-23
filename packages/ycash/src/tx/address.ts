@@ -13,9 +13,13 @@
 //     57 21 C9 "ytf…" / 57 23 30 "yts…", regtest 57 14 44 "yrf…" / 57 15 AA "yrs…".
 //   pq (plain YEC, the same TX_PQPKH script, D-Q-20): mainnet 4D DD 04 "sqf…" / 4D DE 6A "sqs…", testnet
 //     4F 65 19 "tqf…" / 4F 66 7F "tqs…", regtest 4C 54 EF "rqf…" / 4C 56 55 "rqs…".
+//   Beta7: Bonsai (scheme 3, quantum spec §4.1a) mainnet 4D DC 8C "sqb…", testnet 4F 64 A1 "tqb…", regtest
+//     4C 54 77 "rqb…", decoded only where the caller asks for it (the payTo of an exact YEC payment) and never on
+//     mainnet, which has no Bonsai height. Multisig (4D DD 99 "sqk…", 4F 65 AE "tqk…", 4C 55 84 "rqk…") is known
+//     only to be refused by name. ybb…/ybk… and their testnet and regtest forms do not exist.
 //   The pre-D-9 form (2-byte version ‖ scheme ‖ keyHash, 56 AB / 4D D9 …) is neither produced nor accepted.
 import { YCASH_MAINNET, YCASH_REGTEST, YCASH_TESTNET, type YcashNetwork } from "../constants.js";
-import { isKnownScheme, type PQKeyId, type PQScheme } from "../pq/scheme.js";
+import { SCHEME_BONSAI, isKnownScheme, type PQKeyId, type PQScheme, type PlainPQScheme } from "../pq/scheme.js";
 import { pqpkhScript } from "../pq/script.js";
 import { base58CheckDecode, base58CheckEncode } from "./base58.js";
 import { concatBytes } from "./bytes.js";
@@ -34,8 +38,18 @@ export interface DecodedAddress {
   kind: AddressKind;
   /** The 20-byte key hash (p2pkh, yed) or script hash (p2sh), or the 32-byte key hash (yedpq, pq). */
   hash: Uint8Array;
-  /** The post-quantum scheme (yedpq, pq only). */
-  scheme?: PQScheme;
+  /** The post-quantum scheme (yedpq, pq only); 3 (Bonsai) only with {@link DecodeOptions.bonsai}. */
+  scheme?: PlainPQScheme;
+}
+
+/** What {@link decodeAddress} takes beyond the addresses every caller handles. */
+export interface DecodeOptions {
+  /**
+   * Take a Bonsai address too (never on mainnet). Set only by code that pays or checks a plain-YEC output:
+   * a channel, a YED payment and a refund must not reach one. Whether the network lets it be paid now is
+   * the node's answer (`bonsaiUsable`).
+   */
+  bonsai?: boolean;
 }
 
 /** The two-byte versions of the 20-byte (transparent and YED P2PKH) forms. */
@@ -59,6 +73,17 @@ export const PQ_VERSIONS: readonly { network: YcashNetwork; kind: "yedpq" | "pq"
   { network: YCASH_TESTNET, kind: "yedpq", scheme: 1, version: [0x57, 0x23, 0x30] }, // yts…
   { network: YCASH_REGTEST, kind: "yedpq", scheme: 2, version: [0x57, 0x14, 0x44] }, // yrf…
   { network: YCASH_REGTEST, kind: "yedpq", scheme: 1, version: [0x57, 0x15, 0xaa] }, // yrs…
+];
+
+const BONSAI_VERSIONS: readonly { network: YcashNetwork; version: readonly [number, number, number] }[] = [
+  { network: YCASH_MAINNET, version: [0x4d, 0xdc, 0x8c] }, // sqb…
+  { network: YCASH_TESTNET, version: [0x4f, 0x64, 0xa1] }, // tqb…
+  { network: YCASH_REGTEST, version: [0x4c, 0x54, 0x77] }, // rqb…
+];
+const MULTISIG_VERSIONS: typeof BONSAI_VERSIONS = [
+  { network: YCASH_MAINNET, version: [0x4d, 0xdd, 0x99] }, // sqk…
+  { network: YCASH_TESTNET, version: [0x4f, 0x65, 0xae] }, // tqk…
+  { network: YCASH_REGTEST, version: [0x4c, 0x55, 0x84] }, // rqk…
 ];
 
 /**
@@ -133,18 +158,24 @@ export function encodePQAddress(network: YcashNetwork, kind: "yedpq" | "pq", id:
  * Decode an address. Testnet and regtest share their transparent prefixes, so a `sm…`/`s2…`
  * address decodes as "ycash:testnet" unless `network` says which is meant; with `network`, an
  * address of another network is refused. A post-quantum address is 35 bytes under one of
- * {@link PQ_VERSIONS} (its version names network, form and scheme); the pre-D-9 form is refused.
+ * {@link PQ_VERSIONS} (its version names network, form and scheme); the pre-D-9 form is refused, and so are
+ * a multisig address and, without `options.bonsai`, a Bonsai one, each with its own text.
  *
  * @param addr - The base58check address.
  * @param network - The network the address must belong to; omitted, any Ycash network is tried.
+ * @param options - Whether a Bonsai address is taken.
  * @returns The network, kind, hash and (post-quantum) scheme.
  * @throws Error on a bad checksum, a wrong length, or an unknown or mismatched version.
  */
-export function decodeAddress(addr: string, network?: YcashNetwork): DecodedAddress {
+export function decodeAddress(addr: string, network?: YcashNetwork, options: DecodeOptions = {}): DecodedAddress {
   const b = base58CheckDecode(addr);
   if (b.length !== 22 && b.length !== 35) throw new Error("not a Ycash address (bad length)");
   if (b.length === 35) {
-    const row = PQ_VERSIONS.find((r) => r.version[0] === b[0] && r.version[1] === b[1] && r.version[2] === b[2]);
+    const isVersion = (r: { version: readonly [number, number, number] }): boolean => r.version[0] === b[0] && r.version[1] === b[1] && r.version[2] === b[2];
+    const bonsai = BONSAI_VERSIONS.find(isVersion);
+    if (bonsai) return decodeBonsai(bonsai.network, b.slice(3), network, options);
+    if (MULTISIG_VERSIONS.some(isVersion)) throw new Error("a shared (multisig) address (sqk…/tqk…/rqk…) is not supported");
+    const row = PQ_VERSIONS.find(isVersion);
     if (!row) throw new Error("not a Ycash address (unknown post-quantum version)");
     if (network !== undefined && row.network !== network) throw new Error(`not a ${network} address`);
     return { network: row.network, kind: row.kind, hash: b.slice(3), scheme: row.scheme };
@@ -162,15 +193,33 @@ export function decodeAddress(addr: string, network?: YcashNetwork): DecodedAddr
 }
 
 /**
+ * The Bonsai half of {@link decodeAddress}.
+ *
+ * @param own - The network the address's version names.
+ * @param hash - The 32-byte key hash.
+ * @param network - The network the address must belong to, if known.
+ * @param options - Whether a Bonsai address is taken.
+ * @returns The decoded address.
+ * @throws Error on another network, on mainnet, or when the caller takes no Bonsai address.
+ */
+function decodeBonsai(own: YcashNetwork, hash: Uint8Array, network: YcashNetwork | undefined, options: DecodeOptions): DecodedAddress {
+  if (network !== undefined && own !== network) throw new Error(`not a ${network} address`);
+  if (own === YCASH_MAINNET) throw new Error("mainnet has no Bonsai addresses (sqb…)");
+  if (!options.bonsai) throw new Error("a Bonsai address (tqb…/rqb…) is accepted only as the payTo of an exact YEC payment");
+  return { network: own, kind: "pq", hash, scheme: SCHEME_BONSAI };
+}
+
+/**
  * The scriptPubKey an address pays. A `yed` address is a P2PKH key hash, a `yedpq` or `pq` address
- * a TX_PQPKH (`20 <hash> 51|52 c2`).
+ * a TX_PQPKH (`20 <hash> 51|52 c2`; `53` for a Bonsai address, taken only with `options.bonsai`).
  *
  * @param addr - The base58check address.
  * @param network - The network the address must belong to, if known.
+ * @param options - Whether a Bonsai address is taken.
  * @returns The P2PKH, P2SH or TX_PQPKH output script.
  */
-export function addressToScript(addr: string, network?: YcashNetwork): Uint8Array {
-  const d = decodeAddress(addr, network);
+export function addressToScript(addr: string, network?: YcashNetwork, options: DecodeOptions = {}): Uint8Array {
+  const d = decodeAddress(addr, network, options);
   if (d.scheme !== undefined) return pqpkhScript({ scheme: d.scheme, hash: d.hash });
   return d.kind === "p2sh" ? p2shScript(d.hash) : p2pkhScript(d.hash);
 }

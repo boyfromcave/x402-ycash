@@ -141,7 +141,7 @@ export class LocalKeySigner implements YcashClientSigner {
    * @returns The signed transaction and its inputs.
    */
   private async signOnce(order: PaymentOrder): Promise<SignedPayment> {
-    const payToScript = addressToScript(order.payTo, order.network);
+    const payToScript = addressToScript(order.payTo, order.network, { bonsai: true });
     for (const [k, expiry] of this.reserved) if (expiry < order.tip) this.reserved.delete(k);
     const coins = (await this.source.listCoins(this.address(order.network))).filter(
       (c) => equalBytes(c.scriptPubKey, this.script) && !this.reserved.has(`${c.txid}:${c.vout}`),

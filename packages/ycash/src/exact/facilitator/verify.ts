@@ -6,6 +6,7 @@ import { ASSET_YED, type YcashNetwork } from "../../constants.js";
 import { yecToZat, type YcashRpc } from "../../node/index.js";
 import type { SettlementStore } from "../../store/index.js";
 import { txidKey } from "../../store/index.js";
+import { bonsaiUsable } from "../../pq/scheme.js";
 import { pqpkhKeyId } from "../../pq/script.js";
 import { isFalconActiveAt, readFalconHeight, yedHolderProblem, type FalconHeightSource } from "../../channel/falcon.js";
 import { addressToScript, encodeAddress, encodePQAddress, equalBytes, feeFloor, hasShielded, hexToBytes, needsHighFees, networkFeeCap, p2pkhHash, parseTx, readNetworkFees, txFee, txid as txidOf, type FeeKind, type Tx } from "../../tx/index.js";
@@ -33,6 +34,7 @@ import {
   ERR_YED_VERDICT,
 } from "../errors.js";
 import {
+  bonsaiProblem,
   assetTransferMethodOf,
   chainOfNetwork,
   checkTransparentMethod,
@@ -144,7 +146,7 @@ export function resolvePayment(payload: PaymentPayload, req: PaymentRequirements
   if (tx.vin.length > limits.maxInputs) return fail(ERR_TRANSACTION, `more than ${limits.maxInputs} inputs`);
 
   // Rule 4 (YEC) or 4Y's pure half (YED): recipient and amount.
-  const payToScript = addressToScript(req.payTo, network);
+  const payToScript = addressToScript(req.payTo, network, { bonsai: req.asset !== ASSET_YED });
   const hits = tx.vout.flatMap((o, n) => (equalBytes(o.scriptPubKey, payToScript) ? [n] : []));
   if (hits.length !== 1) return fail(ERR_RECIPIENT_MISMATCH, `${hits.length} outputs pay payTo; exactly one must`);
   const payToVout = hits[0] as number;
@@ -195,12 +197,13 @@ function resolveYedTransfer(tx: Tx, payToVout: number, amountCents: number): { o
  *
  * @param rpc - The facilitator's node RPC.
  * @param network - The CAIP-2 network from the requirements.
- * @returns The node's tip height on success (rule 8 reads the expiry window against it), or a failure.
+ * @returns The node's tip height on success (rule 8 reads the expiry window against it) and whether a Bonsai
+ * payee can be paid in the next block, or a failure.
  */
-export async function checkNetwork(rpc: ExactFacilitatorRpc, network: YcashNetwork): Promise<{ ok: true; tip: number } | Failure> {
+export async function checkNetwork(rpc: ExactFacilitatorRpc, network: YcashNetwork): Promise<{ ok: true; tip: number; bonsai: boolean } | Failure> {
   const info = await rpc.getBlockchainInfo();
   if (info.chain !== chainOfNetwork(network)) return fail(ERR_NETWORK_MISMATCH, `the node runs ${info.chain}, the requirements name ${network}`);
-  return { ok: true, tip: info.blocks };
+  return { ok: true, tip: info.blocks, bonsai: bonsaiUsable(info) };
 }
 
 /**
@@ -230,6 +233,8 @@ export async function verifyTransparent(
   const s = resolved.state;
   const net = await checkNetwork(rpc, s.network);
   if (!net.ok) return net;
+  const early = bonsaiProblem(req, net.bonsai);
+  if (early) return fail(ERR_REQUIREMENTS_MISMATCH, early);
   // Rule 4Y, the Falcon height (quantum spec TOK-PQ): from F every output the TRANSFER assigns YED to,
   // payTo included, is a Falcon TX_PQPKH (the node would refuse the transaction, not burn it); below F
   // a scheme-2 output does not relay.

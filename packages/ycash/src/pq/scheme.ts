@@ -11,7 +11,19 @@ export const SCHEME_SLH_DSA_SHA2_128S = 0x01;
 /** FN-DSA-512 in PQClean's padded format (`falcon-padded-512`), gated by the node's Falcon height. */
 export const SCHEME_FN_DSA_512 = 0x02;
 
+/**
+ * Bonsai (beta7, quantum spec §2.1a): a plain-YEC output scheme on networks with a Bonsai height. Here it is
+ * a payee only: it is not a {@link PQScheme}, so no channel, YED holder or signer can take it.
+ */
+export const SCHEME_BONSAI = 0x03;
+/** A Bonsai public key and signature (without the hash-type byte): for sizes only, pubKeySize and sigSize stay 0. */
+export const BONSAI_PUBKEY_SIZE = 40;
+export const BONSAI_SIG_SIZE = 7812;
+
 export type PQScheme = typeof SCHEME_SLH_DSA_SHA2_128S | typeof SCHEME_FN_DSA_512;
+
+/** A scheme that may appear in a TX_PQPKH output (the node's pq::IsPlainScheme). */
+export type PlainPQScheme = PQScheme | typeof SCHEME_BONSAI;
 
 export const KEYHASH_SIZE = 32;
 /** Every chunk but the last is exactly this long (== MAX_SCRIPT_ELEMENT_SIZE). */
@@ -29,14 +41,46 @@ export interface PQKeyId {
   hash: Uint8Array;
 }
 
+/** The key id of a TX_PQPKH payee, Bonsai included. */
+export interface PlainPQKeyId {
+  scheme: PlainPQScheme;
+  hash: Uint8Array;
+}
+
 /**
- * Whether `s` is a registered scheme (activation is the node's concern, not this registry's).
+ * Whether `s` is a scheme this SDK signs with and that may hold YED or open a channel (activation is the node's concern, not this registry's).
  *
  * @param s - A scheme byte.
  * @returns True for 0x01 and 0x02.
  */
 export function isKnownScheme(s: number): s is PQScheme {
   return s === SCHEME_SLH_DSA_SHA2_128S || s === SCHEME_FN_DSA_512;
+}
+
+/**
+ * Whether `s` may appear in a TX_PQPKH output (the node's pq::IsPlainScheme).
+ *
+ * @param s - A scheme byte.
+ * @returns True for 0x01, 0x02 and 0x03.
+ */
+export function isPlainScheme(s: number): s is PlainPQScheme {
+  return isKnownScheme(s) || s === SCHEME_BONSAI;
+}
+
+/** The part of `getblockchaininfo` that says whether a Bonsai address may be paid. */
+export interface PQFeaturesInfo {
+  /** Absent on a node before beta7 and on a network without PQREADY; `bonsai` absent where there is no Bonsai height. */
+  pqfeatures?: { bonsai?: { height: number; useheight: number; nextblock: boolean } };
+}
+
+/**
+ * Whether the node says a Bonsai address may be paid in the next block. Absent means no.
+ *
+ * @param info - The `getblockchaininfo` result.
+ * @returns `pqfeatures.bonsai.nextblock`, false when absent.
+ */
+export function bonsaiUsable(info: PQFeaturesInfo): boolean {
+  return info.pqfeatures?.bonsai?.nextblock === true;
 }
 
 /**
@@ -60,7 +104,7 @@ export function sigSize(s: number): number {
 }
 
 /**
- * The scheme whose public key has this length.
+ * The scheme whose public key has this length. Never Bonsai: a Bonsai spend is not a payment this SDK takes.
  *
  * @param len - A public-key length.
  * @returns The scheme, or undefined.
