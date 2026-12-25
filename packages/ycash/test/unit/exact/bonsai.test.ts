@@ -11,7 +11,7 @@ import { exact, pq } from "../../../src/index.js";
 import { returnScriptOf } from "../../../src/batch/returnAddress.js";
 import { YCASH_MAINNET, YCASH_REGTEST, YCASH_TESTNET, type YcashNetwork } from "../../../src/constants.js";
 import { InMemorySettlementStore } from "../../../src/store/index.js";
-import { addressToScript, buildScript, bytesToHex, decodeAddress, hexToBytes, newTx, parseTx, SEQUENCE_FINAL, serializeTxHex } from "../../../src/tx/index.js";
+import { addressToScript, buildScript, bytesToHex, decodeAddress, hexToBytes, newTx, parseScript, parseTx, SEQUENCE_FINAL, serializeTxHex } from "../../../src/tx/index.js";
 import { FakeNode, FakeUtxoSource, paymentPayload, requirements, testKey } from "./fakeNode.js";
 
 const file = (name: string): Buffer => readFileSync(fileURLToPath(new URL(`../../../../../vectors/pq/${name}`, import.meta.url)));
@@ -40,7 +40,7 @@ const feature = (nextblock: boolean) => ({ bonsai: { height: 100, useheight: 200
 
 describe("the beta7 vector files", () => {
   it("are the masters, byte for byte (vectors/README.md)", () => {
-    expect(createHash("sha256").update(bonsaiFile).digest("hex")).toBe("f58582c7bb02748bb977266102f30080fa0578138add21f869bb4075a53161e4");
+    expect(createHash("sha256").update(bonsaiFile).digest("hex")).toBe("3559a45209da5d471b9454fb88238586d35e7a2e8bfe4319ac4b301377b71a75");
     expect(createHash("sha256").update(multisigFile).digest("hex")).toBe("d027bf3c0f30b51b6911ba32a015c3419e153c2e0157e626e580c9cb59b211d7");
     expect([bonsai.format, multisig.format]).toEqual(["ycash-pq-bonsai-vectors-1", "ycash-pq-multisig-static-1"]);
   });
@@ -68,6 +68,10 @@ describe("the beta7 vector files", () => {
   it("a multisig address is refused by name on every network", () => {
     for (const p of multisig.policies) for (const a of Object.values(p.addresses)) expect(() => decodeAddress(a, undefined, TAKE)).toThrow(/shared \(multisig\) address/);
   });
+
+  it("the node's later Bonsai spends are in the file", () => {
+    expect(bonsai.spends.map((s) => s.name)).toEqual(expect.arrayContaining(["root-first-byte", "root-last-byte", "second-counter-layer-1", "second-counter-layer-2", "digit-sum-233-layer-2"]));
+  });
 });
 
 describe("a Bonsai payTo", () => {
@@ -86,6 +90,7 @@ describe("a Bonsai payTo", () => {
   it("the client pays it and the checker accepts the payment once the node allows it", async () => {
     node.pqfeatures = feature(true);
     const hex = await pay();
+    expect(payTo.startsWith("rqb")).toBe(true);
     expect(bytesToHex(parseTx(hex).vout[0]!.scriptPubKey)).toBe(key.script);
     expect(await facilitator.verify(paymentPayload(req, hex), req)).toEqual({ isValid: true, payer: payer.address });
   });
@@ -132,6 +137,22 @@ describe("what stays refused", () => {
     expect(exact.checkTransparentRequirements(requirements(shared, "250000"))).toMatch(/shared \(multisig\) address/);
   });
 
+  it("the checker refuses YED to a Bonsai address and any payment to a multisig address", async () => {
+    const node = new FakeNode();
+    node.yellowback = true;
+    node.pqfeatures = feature(true);
+    const facilitator = new exact.ExactYcashFacilitatorScheme(node, { settlementStore: new InMemorySettlementStore(), confirmationTimeoutMs: 0 });
+    const dummy = "00";
+    const yedBonsai = await facilitator.verify(paymentPayload(yed(payTo), dummy), yed(payTo));
+    expect(yedBonsai).toMatchObject({ isValid: false, invalidReason: exact.ERR_REQUIREMENTS_MISMATCH });
+    expect(yedBonsai.invalidMessage).toMatch(/Bonsai address .* only as the payTo of an exact YEC payment/);
+    for (const req of [requirements(shared, "250000"), yed(shared)]) {
+      const v = await facilitator.verify(paymentPayload(req, dummy), req);
+      expect(v).toMatchObject({ isValid: false, invalidReason: exact.ERR_REQUIREMENTS_MISMATCH });
+      expect(v.invalidMessage).toMatch(/shared \(multisig\) address/);
+    }
+  });
+
   it("a channel's return address, YEC and YED", () => {
     for (const asset of ["YEC", "YED"]) for (const a of [payTo, shared]) expect(() => returnScriptOf(a, YCASH_REGTEST, asset, testKey(2).script)).toThrow(/Bonsai|multisig/);
   });
@@ -139,6 +160,11 @@ describe("what stays refused", () => {
   it("a payment from a Bonsai, a multisig or a shared-signature input", () => {
     const spend = hexToBytes(bonsai.spends.find((s) => s.name === "all-regular")!.scriptSig);
     expect(exact.checkSighashAll(spend)).toMatch(/from a Bonsai address/);
+    for (const s of bonsai.spends) {
+      if (s.scriptSig.length === 0) continue;
+      const raw = hexToBytes(s.scriptSig);
+      if (pq.isBonsaiSpend(parseScript(raw))) expect(exact.checkSighashAll(raw), s.name).toMatch(/from a Bonsai address/);
+    }
     expect(exact.checkSighashAll(hexToBytes(multisig.sigops[0]!.scriptSig))).toMatch(/from a shared \(multisig\) address/);
     // a shared group: hash type 0x11 on the first input, nothing on the others
     const leader = buildScript(pq.pqSpendItems(new Uint8Array(897), Uint8Array.from([...new Uint8Array(666), 0x11])));
