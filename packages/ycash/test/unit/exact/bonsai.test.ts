@@ -19,7 +19,7 @@ type Chain = "main" | "test" | "regtest";
 interface BonsaiVectors {
   format: string;
   keys: { pk: string; keyhash: string; script: string; addresses: Record<Chain, string> }[];
-  spends: { name: string; scriptSig: string; result: string }[];
+  spends: { name: string; scriptSig: string; result: string; nIn: number; spent: { value: number; script: string }[]; flags: string[] }[];
   invalid_addresses: { network: Chain; reason: string; address: string }[];
 }
 interface MultisigVectors {
@@ -71,6 +71,154 @@ describe("the beta7 vector files", () => {
 
   it("the node's later Bonsai spends are in the file", () => {
     expect(bonsai.spends.map((s) => s.name)).toEqual(expect.arrayContaining(["root-first-byte", "root-last-byte", "second-counter-layer-1", "second-counter-layer-2", "digit-sum-233-layer-2"]));
+  });
+
+  it("every spend's expected result against what this SDK can decide from form, size and pay-to checks", () => {
+    expect(bonsai.spends).toHaveLength(46);
+    expect(pq.pqSpendSize(3)).toBe(7902);
+    // Spends whose outcome is a Bonsai signature, a sighash, a context or a flag: this SDK verifies no Bonsai signature.
+    const signatureOrFlag = new Set([
+      "bonsai-flag-off", // scheme 3 below the Bonsai height
+      "pqready-flag-off", // OP_CHECKPQSIG below PQREADY
+      "another-key",
+      "custody-key-for-regular",
+      "key-hash-of-scheme-2",
+      "key-bit",
+      "key-bit-committed",
+      "signature-bit-first",
+      "signature-bit-last",
+      "changed-output",
+      "changed-spent-value",
+      "changed-hash-type",
+      "wrong-branch-id",
+      "context-empty",
+      "context-zcash",
+      "hash-type-undefined-strictenc", // hash type 0x04 with STRICTENC
+      "root-first-byte",
+      "root-last-byte",
+      "digit-sum-233-layer-2",
+    ]);
+    let judged = 0;
+    let unjudged = 0;
+    let successes = 0;
+    for (const s of bonsai.spends) {
+      expect(typeof s.result, s.name).toBe("string");
+      const ok = s.result === "";
+      if (ok) successes += 1;
+      const spent = hexToBytes(s.spent[s.nIn]!.script);
+      const raw = hexToBytes(s.scriptSig);
+      const chunks = parseScript(raw);
+      const canonical = pq.isBonsaiSpend(chunks);
+      const bonsaiOut = pq.payeeOnlyKind(spent) === "bonsai";
+      const key = bonsai.keys.find((k) => k.script === s.spent[s.nIn]!.script);
+
+      if (key) {
+        for (const chain of ["test", "regtest"] as const) {
+          expect(decodeAddress(key.addresses[chain], NET[chain], TAKE).scheme, `${s.name} ${chain}`).toBe(3);
+          expect(bytesToHex(addressToScript(key.addresses[chain], NET[chain], TAKE)), `${s.name} ${chain}`).toBe(key.script);
+        }
+        expect(exact.checkTransparentYecRequirements(requirements(key.addresses.regtest, "2394")), `${s.name} payTo`).toBeNull();
+        expect(() => decodeAddress(key.addresses.main, YCASH_MAINNET, TAKE)).toThrow(/mainnet has no Bonsai/);
+      }
+
+      switch (s.name) {
+        case "scheme-4":
+          expect(s.result).toBe("OP_CHECKPQSIG scheme unknown or not active");
+          expect(bonsaiOut, `${s.name}: scheme 4 is not a Bonsai payee`).toBe(false);
+          expect(pq.pqpkhKeyId(spent)).toBeNull();
+          judged += 1;
+          break;
+        case "scheme-1-output":
+          expect(s.result).toBe("OP_CHECKPQSIG key, key hash or signature of the wrong size");
+          expect(bonsaiOut).toBe(false);
+          expect(pq.pqpkhKeyId(spent)?.scheme).toBe(1);
+          judged += 1;
+          break;
+        case "scheme-2-output":
+          expect(s.result).toBe("OP_CHECKPQSIG key or signature chunking not canonical");
+          expect(bonsaiOut).toBe(false);
+          expect(pq.pqpkhKeyId(spent)?.scheme).toBe(2);
+          judged += 1;
+          break;
+        case "scheme-1-key":
+          expect(s.result).toBe("OP_CHECKPQSIG key, key hash or signature of the wrong size");
+          expect(canonical, `${s.name}: SLH-sized spend is not a Bonsai spend`).toBe(false);
+          expect(raw.length).not.toBe(pq.pqSpendSize(3));
+          judged += 1;
+          break;
+        case "signature-short":
+        case "signature-long":
+          expect(s.result).toBe("OP_CHECKPQSIG key, key hash or signature of the wrong size");
+          expect(canonical, `${s.name}: wrong signature size`).toBe(false);
+          expect(raw.length).not.toBe(pq.pqSpendSize(3));
+          judged += 1;
+          break;
+        case "chunk-short-first":
+        case "chunk-key-split":
+          expect(s.result).toBe("OP_CHECKPQSIG key or signature chunking not canonical");
+          expect(canonical, `${s.name}: chunking is not canonical`).toBe(false);
+          judged += 1;
+          break;
+        case "count-not-minimal-minimaldata":
+          expect(s.result).toBe("Data push larger than necessary");
+          expect(canonical, `${s.name}: chunk count is not OP_16`).toBe(false);
+          judged += 1;
+          break;
+        case "two-checks":
+          expect(s.result).toBe("More than one OP_CHECKPQSIG in a script evaluation");
+          expect(bonsaiOut, `${s.name}: two CHECKPQSIG ops are not a Bonsai payee script`).toBe(false);
+          judged += 1;
+          break;
+        case "scheme-not-minimal-minimaldata":
+          expect(s.result).toBe("Data push larger than necessary");
+          expect(bonsaiOut, `${s.name}: this SDK takes only the 35-byte Bonsai output`).toBe(false);
+          judged += 1;
+          break;
+        case "scheme-not-minimal":
+          expect(s.result).toBe("");
+          expect(canonical).toBe(true);
+          expect(bonsaiOut, `${s.name}: this SDK takes only the 35-byte Bonsai output`).toBe(false);
+          // this SDK verifies no Bonsai signature and does not apply MINIMALDATA: this spend's result is the node's alone.
+          unjudged += 1;
+          break;
+        case "count-not-minimal":
+          expect(s.result).toBe("");
+          expect(canonical, `${s.name}: chunk count pushed as 01 10 is not a canonical Bonsai spend here`).toBe(false);
+          expect(bonsaiOut).toBe(true);
+          // this SDK verifies no Bonsai signature and requires a minimal chunk-count opcode: this spend's result is the node's alone.
+          unjudged += 1;
+          break;
+        case "not-executed":
+          expect(s.result).toBe("");
+          expect(s.scriptSig).toBe("");
+          expect(canonical).toBe(false);
+          expect(bonsaiOut).toBe(false);
+          // this SDK verifies no Bonsai signature and does not evaluate script branches: this spend's result is the node's alone.
+          unjudged += 1;
+          break;
+        default: {
+          // Canonical Bonsai spend of a Bonsai output: form checks pass; the signature is the node's.
+          expect(canonical, s.name).toBe(true);
+          expect(bonsaiOut, s.name).toBe(true);
+          expect(raw.length, s.name).toBe(pq.pqSpendSize(3));
+          expect(exact.checkSpentScript(spent), s.name).toMatch(/from a Bonsai address/);
+          expect(exact.checkSighashAll(raw), s.name).toMatch(/from a Bonsai address/);
+          expect(pq.parsePQSpend(chunks), `${s.name}: a Bonsai spend is not a payment this SDK takes`).toBeNull();
+          if (ok) {
+            expect(s.result).toBe("");
+          } else {
+            expect(signatureOrFlag.has(s.name), `${s.name} failed for a reason this SDK does not evaluate`).toBe(true);
+            expect(s.result.length).toBeGreaterThan(0);
+          }
+          // this SDK verifies no Bonsai signature: this spend's result is the node's alone.
+          unjudged += 1;
+        }
+      }
+    }
+    expect(successes).toBe(16);
+    expect(judged).toBe(11);
+    expect(unjudged).toBe(35);
+    expect(judged + unjudged).toBe(46);
   });
 });
 
@@ -160,10 +308,32 @@ describe("what stays refused", () => {
   it("a payment from a Bonsai, a multisig or a shared-signature input", () => {
     const spend = hexToBytes(bonsai.spends.find((s) => s.name === "all-regular")!.scriptSig);
     expect(exact.checkSighashAll(spend)).toMatch(/from a Bonsai address/);
+    // scriptSigs that are not a canonical Bonsai spend: empty, non-minimal chunk count, wrong sizes, or non-canonical chunks.
+    const notCanonicalBonsaiSpend = new Set([
+      "not-executed", // empty scriptSig: the scheme-3 check sits in a branch that is not taken
+      "count-not-minimal", // chunk count pushed as 01 10, not OP_16
+      "count-not-minimal-minimaldata", // the same non-minimal count, with MINIMALDATA
+      "scheme-1-key", // SLH-DSA sizes, not Bonsai
+      "chunk-short-first", // first signature chunk is 519 bytes
+      "chunk-key-split", // the 40-byte key split into two 20-byte chunks
+      "signature-short", // one signature byte missing
+      "signature-long", // one extra signature byte before the hash type
+    ]);
     for (const s of bonsai.spends) {
-      if (s.scriptSig.length === 0) continue;
       const raw = hexToBytes(s.scriptSig);
-      if (pq.isBonsaiSpend(parseScript(raw))) expect(exact.checkSighashAll(raw), s.name).toMatch(/from a Bonsai address/);
+      let chunks;
+      try {
+        chunks = parseScript(raw);
+      } catch (e) {
+        expect(notCanonicalBonsaiSpend.has(s.name), `${s.name} scriptSig does not parse: ${(e as Error).message}`).toBe(true);
+        continue;
+      }
+      if (!pq.isBonsaiSpend(chunks)) {
+        expect(notCanonicalBonsaiSpend.has(s.name), `${s.name} does not parse as a Bonsai spend`).toBe(true);
+        continue;
+      }
+      expect(notCanonicalBonsaiSpend.has(s.name), `${s.name} parsed as Bonsai but is listed as not canonical`).toBe(false);
+      expect(exact.checkSighashAll(raw), s.name).toMatch(/from a Bonsai address/);
     }
     expect(exact.checkSighashAll(hexToBytes(multisig.sigops[0]!.scriptSig))).toMatch(/from a shared \(multisig\) address/);
     // a shared group: hash type 0x11 on the first input, nothing on the others
