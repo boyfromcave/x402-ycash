@@ -49,6 +49,8 @@ pub struct Chain {
     pub forks: Vec<(u64, u8)>,
     /// Heights holding one Sapling output, on every branch.
     pub outputs: std::collections::BTreeSet<u64>,
+    /// The time of block 0 (block `h` is `h` seconds later); 0 = 1,600,000,000.
+    pub time_base: u32,
 }
 
 impl Chain {
@@ -116,7 +118,11 @@ impl Chain {
             } else {
                 self.hash(height - 1).to_vec()
             },
-            time: 1_600_000_000 + height as u32,
+            time: if self.time_base == 0 {
+                1_600_000_000
+            } else {
+                self.time_base
+            } + height as u32,
             vtx,
             ..Default::default()
         }

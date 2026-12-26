@@ -118,6 +118,8 @@ pub struct Wallet {
     channel: Channel,
     pub(crate) lwd_addr: String,
     max_expiry_window: u32,
+    /// The target spacing [`crate::sync::believed_tip`] bounds the server's tip with; 0 = none.
+    pub(crate) tip_spacing: i64,
     /// Held for the wallet's lifetime: see [`lock_data_dir`]. Native only: the browser has one
     /// page per store (and no file locks).
     #[cfg(not(target_arch = "wasm32"))]
@@ -207,6 +209,10 @@ impl Wallet {
             channel,
             lwd_addr: opts.lwd,
             max_expiry_window: opts.max_expiry_window,
+            tip_spacing: match opts.params {
+                YcashNetwork::Regtest(_) => 0,
+                _ => crate::sync::TARGET_SPACING,
+            },
             #[cfg(not(target_arch = "wasm32"))]
             _lock: lock,
         })
