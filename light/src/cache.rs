@@ -73,12 +73,12 @@ impl BlockCache {
         })
     }
 
-    /// Records `height` received at `time`; the time never goes back.
+    /// Records the anchor as given (`crate::sync::advanced_anchor` decides it).
     pub fn set_anchor(&self, height: u32, time: i64) -> Result<(), rusqlite::Error> {
         let conn = rusqlite::Connection::open(&self.path)?;
         conn.execute(
             "INSERT INTO tip_anchor (id, height, time) VALUES (0, ?1, ?2)
-             ON CONFLICT(id) DO UPDATE SET height = ?1, time = MAX(time, ?2)",
+             ON CONFLICT(id) DO UPDATE SET height = ?1, time = ?2",
             rusqlite::params![height, time],
         )?;
         Ok(())

@@ -81,6 +81,32 @@ pub fn believed_tip(claimed: u32, anchor: Option<(u32, i64)>, now: i64, spacing:
     claimed.min(bound)
 }
 
+/// The anchor after a received and scanned block `height` dated `time`: its time is the block's,
+/// capped at the clock `now` and never before the old anchor's. It moves only when the elapsed
+/// spacings between the two anchor times alone cover the height gained (no slack, no √ term), so
+/// a server cannot move it closer to the clock than the chain could; else the old one stays.
+pub fn advanced_anchor(
+    old: Option<(u32, i64)>,
+    height: u32,
+    time: i64,
+    now: i64,
+    spacing: i64,
+) -> Option<(u32, i64)> {
+    let Some((h, t)) = old else {
+        return Some((height, time.min(now)));
+    };
+    let t1 = time.min(now).max(t);
+    if spacing <= 0 {
+        return Some((height, t1));
+    }
+    let covered = u32::try_from((t1 - t) / spacing).unwrap_or(u32::MAX);
+    if height > h && height - h <= covered {
+        Some((height, t1))
+    } else {
+        Some((h, t))
+    }
+}
+
 /// Seconds on the device's clock.
 pub(crate) fn now_secs() -> i64 {
     (now_ms() / 1000.0) as i64
@@ -205,11 +231,21 @@ impl Wallet {
     /// The server's tip, bounded by [`believed_tip`].
     pub(crate) async fn believed_tip(&mut self) -> Result<BlockHeight, Error> {
         let claimed = u32::from(lwd::latest_height(&mut self.client).await?);
-        let anchor = self
+        let mut anchor = self
             .cache
             .anchor()
             .map_err(|e| Error::Cache(e.to_string()))?;
-        let tip = believed_tip(claimed, anchor, now_secs(), self.tip_spacing);
+        let now = now_secs();
+        // The clock was set back after the anchor: its time is the clock's from now on, or the
+        // bound would stay at anchor + slack until the clock passes it again.
+        if let Some((h, t)) = anchor.filter(|&(_, t)| t > now) {
+            tracing::warn!("anchor time {t} is after the clock {now}: set to the clock");
+            self.cache
+                .set_anchor(h, now)
+                .map_err(|e| Error::Cache(e.to_string()))?;
+            anchor = Some((h, now));
+        }
+        let tip = believed_tip(claimed, anchor, now, self.tip_spacing);
         if tip < claimed {
             tracing::warn!("server tip {claimed} not believed: above the clock's bound {tip}");
         }
@@ -374,7 +410,7 @@ impl Wallet {
             }
             let last = blocks
                 .last()
-                .map(|b| (u32::from(b.height()), i64::from(b.time).min(now)));
+                .map(|b| (u32::from(b.height()), i64::from(b.time)));
             let t1 = now_ms();
             let (next_state, summary) = match self.scan_chunk(blocks, &prior) {
                 Ok(ok) => ok,
@@ -388,9 +424,17 @@ impl Wallet {
                 }
             };
             if let Some((h, t)) = last {
-                self.cache
-                    .set_anchor(h, t)
+                let old = self
+                    .cache
+                    .anchor()
                     .map_err(|e| Error::Cache(e.to_string()))?;
+                if let Some((h, t)) = advanced_anchor(old, h, t, now, self.tip_spacing) {
+                    if old != Some((h, t)) {
+                        self.cache
+                            .set_anchor(h, t)
+                            .map_err(|e| Error::Cache(e.to_string()))?;
+                    }
+                }
             }
             report.scanMillis += elapsed_ms(t1);
             report.blocksScanned += summary.blocks;
@@ -664,6 +708,102 @@ mod tests {
         assert_eq!(tip, Some(r.tipHeight));
         assert_eq!(r.scannedHeight, Some(r.tipHeight));
         assert!(!w.status(1).await.expect("status").synced);
+        cleanup(w, dir).await;
+    }
+
+    #[test]
+    fn the_anchor_moves_only_as_far_as_the_clock_covers() {
+        let now = 1_800_000_000;
+        let a = Some((100, now - 750));
+        // ten spacings since: ten blocks move it
+        assert_eq!(
+            advanced_anchor(a, 110, now, now, TARGET_SPACING),
+            Some((110, now))
+        );
+        // eleven do not
+        assert_eq!(advanced_anchor(a, 111, now, now, TARGET_SPACING), a);
+        // a block dated after the clock counts at the clock
+        assert_eq!(
+            advanced_anchor(a, 105, now + 5_000, now, TARGET_SPACING),
+            Some((105, now))
+        );
+        // a block dated before the anchor never sets its time back (and covers nothing)
+        assert_eq!(advanced_anchor(a, 101, now - 9_000, now, TARGET_SPACING), a);
+        assert_eq!(
+            advanced_anchor(Some((100, now)), 100, now - 9_000, now, 0),
+            Some((100, now))
+        );
+        // the first one: capped at the clock
+        assert_eq!(
+            advanced_anchor(None, 7, now + 50, now, TARGET_SPACING),
+            Some((7, now))
+        );
+    }
+
+    /// Back-to-back syncs against a server claiming far ahead, with fresh or old-dated blocks:
+    /// the tip stays at the first bound.
+    #[tokio::test]
+    async fn repeated_syncs_against_a_lying_server_stay_bounded() {
+        for (name, old) in [("tip-repeat", false), ("tip-repeat-old", true)] {
+            let (fake, mut w, dir) = synced(name, 140, &[]).await;
+            let now = u32::try_from(now_secs()).unwrap();
+            fake.with_chain(|c| {
+                c.time_base = now - 140;
+                c.tip = 141;
+            });
+            w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+            w.set_tip_spacing(TARGET_SPACING);
+            fake.with_chain(|c| {
+                c.tip = 10_000;
+                if old {
+                    c.time_base = 1_000_000_000;
+                }
+            });
+            for i in 0..6 {
+                let r = w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+                assert_eq!(r.tipHeight, 141 + TIP_SLACK, "{name} sync {i}: {r:?}");
+            }
+            cleanup(w, dir).await;
+        }
+    }
+
+    /// The pass after a reorg is bounded too.
+    #[tokio::test]
+    async fn the_tip_after_a_reorg_is_bounded() {
+        let (fake, mut w, dir) = synced("tip-reorg", 140, &[110, 120, 128, 137]).await;
+        let now = u32::try_from(now_secs()).unwrap();
+        fake.with_chain(|c| {
+            c.time_base = now - 140;
+            c.tip = 141;
+        });
+        w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+        w.set_tip_spacing(TARGET_SPACING);
+        fake.with_chain(|c| c.fork(136, 10_000));
+        let r = w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+        assert_eq!(r.reorgs, 1, "{r:?}");
+        assert_eq!(r.tipHeight, 141 + TIP_SLACK, "{r:?}");
+        let tip = w.db.chain_height().expect("tip").map(u32::from);
+        assert_eq!(tip, Some(141 + TIP_SLACK));
+        cleanup(w, dir).await;
+    }
+
+    /// A clock set back after the anchor does not hold the wallet at anchor + slack: the anchor's
+    /// time becomes the clock's.
+    #[tokio::test]
+    async fn a_clock_set_back_after_the_anchor_does_not_hold_the_tip() {
+        let (fake, mut w, dir) = synced("tip-clock-back", 140, &[]).await;
+        w.set_tip_spacing(TARGET_SPACING);
+        let now = now_secs();
+        w.cache.set_anchor(140, now + 86_400).expect("anchor");
+        fake.with_chain(|c| c.tip = 145);
+        w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+        let (h, t) = w.cache.anchor().expect("read").expect("anchor");
+        assert!(t <= now_secs(), "anchor time {t} after the clock");
+        // an hour later by the anchor: the bound is open again
+        w.cache.set_anchor(h, now - 3_600).expect("anchor");
+        fake.with_chain(|c| c.tip = 180);
+        let r = w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+        assert_eq!(r.tipHeight, 180);
         cleanup(w, dir).await;
     }
 
