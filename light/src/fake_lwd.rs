@@ -51,6 +51,8 @@ pub struct Chain {
     pub outputs: std::collections::BTreeSet<u64>,
     /// The time of block 0 (block `h` is `h` seconds later); 0 = 1,600,000,000.
     pub time_base: u32,
+    /// Seconds between blocks; 0 = 1.
+    pub time_step: u32,
 }
 
 impl Chain {
@@ -122,7 +124,7 @@ impl Chain {
                 1_600_000_000
             } else {
                 self.time_base
-            } + height as u32,
+            } + height as u32 * self.time_step.max(1),
             vtx,
             ..Default::default()
         }

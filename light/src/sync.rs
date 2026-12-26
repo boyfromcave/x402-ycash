@@ -36,7 +36,9 @@ use zcash_protocol::consensus::BlockHeight;
 
 use crate::lwd;
 use crate::net::parse_branch_id;
-use crate::wallet::{elapsed_ms, now_ms, Error, Wallet};
+use crate::wallet::{clock, elapsed_ms, now_ms, Error, Wallet};
+use rand::rngs::OsRng;
+use zcash_client_sqlite::WalletDb;
 
 /// A progress callback: `(fully scanned height, tip)` after every scanned chunk.
 pub type OnChunk<'a> = &'a mut (dyn FnMut(u32, u32) + Send);
@@ -107,6 +109,24 @@ pub fn advanced_anchor(
     }
 }
 
+/// [`Wallet::hold_unexpired`]: release what the believed tip passed or what was mined, then
+/// hold the rest.
+const HOLD_UNEXPIRED: &str = "BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS ext_light_held (txid BLOB PRIMARY KEY, expiry INTEGER NOT NULL);
+UPDATE transactions SET expiry_height =
+    (SELECT h.expiry FROM ext_light_held h WHERE h.txid = transactions.txid)
+  WHERE expiry_height = 0 AND txid IN (SELECT h.txid FROM ext_light_held h
+    WHERE h.expiry <= :believed
+       OR h.txid IN (SELECT txid FROM transactions WHERE mined_height IS NOT NULL));
+DELETE FROM ext_light_held WHERE expiry <= :believed
+  OR txid IN (SELECT txid FROM transactions WHERE mined_height IS NOT NULL);
+INSERT OR REPLACE INTO ext_light_held (txid, expiry)
+  SELECT txid, expiry_height FROM transactions
+  WHERE mined_height IS NULL AND expiry_height > :believed;
+UPDATE transactions SET expiry_height = 0
+  WHERE mined_height IS NULL AND txid IN (SELECT txid FROM ext_light_held);
+COMMIT;";
+
 /// Seconds on the device's clock.
 pub(crate) fn now_secs() -> i64 {
     (now_ms() / 1000.0) as i64
@@ -131,6 +151,8 @@ pub struct SyncReport {
     pub scanMillis: u128,
     pub millis: u128,
     pub branchIdChecked: bool,
+    /// The tip that ends holds ([`believed_tip`]); `tipHeight` is the server's.
+    pub believedTipHeight: u32,
 }
 
 impl Wallet {
@@ -175,8 +197,9 @@ impl Wallet {
             )));
         }
 
-        let tip = self.believed_tip().await?;
+        let (tip, believed) = self.server_tip().await?;
         report.tipHeight = u32::from(tip);
+        self.hold_unexpired(believed)?;
         self.db.update_chain_tip(tip)?;
 
         'outer: loop {
@@ -204,8 +227,9 @@ impl Wallet {
                     }
                     // The rewind trimmed the scan queue, and the chain tip with it, to the rewound
                     // height: restore the tip so this pass rescans the new branch.
-                    let tip = self.believed_tip().await?;
+                    let (tip, believed) = self.server_tip().await?;
                     report.tipHeight = u32::from(tip);
+                    self.hold_unexpired(believed)?;
                     self.db.update_chain_tip(tip)?;
                 }
                 RangeOutcome::HigherPriority => {}
@@ -218,6 +242,9 @@ impl Wallet {
             .db
             .get_wallet_summary(crate::wallet::default_policy())?
             .map(|s| u32::from(s.fully_scanned_height()));
+        // the anchor may have moved while scanning
+        report.believedTipHeight = self.believed_of(report.tipHeight)?;
+        self.hold_unexpired(report.believedTipHeight)?;
         report.millis = elapsed_ms(started);
         Ok(report)
     }
@@ -228,9 +255,15 @@ impl Wallet {
         self.tip_spacing = spacing;
     }
 
-    /// The server's tip, bounded by [`believed_tip`].
-    pub(crate) async fn believed_tip(&mut self) -> Result<BlockHeight, Error> {
+    /// The server's tip and that tip bounded by [`believed_tip`].
+    pub(crate) async fn server_tip(&mut self) -> Result<(BlockHeight, u32), Error> {
         let claimed = u32::from(lwd::latest_height(&mut self.client).await?);
+        let believed = self.believed_of(claimed)?;
+        Ok((BlockHeight::from_u32(claimed), believed))
+    }
+
+    /// [`believed_tip`] of `claimed` from the stored anchor.
+    pub(crate) fn believed_of(&mut self, claimed: u32) -> Result<u32, Error> {
         let mut anchor = self
             .cache
             .anchor()
@@ -249,7 +282,24 @@ impl Wallet {
         if tip < claimed {
             tracing::warn!("server tip {claimed} not believed: above the clock's bound {tip}");
         }
-        Ok(BlockHeight::from_u32(tip))
+        Ok(tip)
+    }
+
+    /// Only the believed tip ends a hold: an unmined transaction whose expiry height the believed
+    /// tip has not passed keeps expiry height 0 (never) in the store, which reads the server's tip
+    /// (scanning, sending); its height is kept in `ext_light_held` and put back once the believed
+    /// tip passes it, or once it is mined.
+    pub(crate) fn hold_unexpired(&mut self, believed: u32) -> Result<(), Error> {
+        let path = self.data_dir.join("wallet.sqlite");
+        // One connection per file in the browser: the store's is closed for this one.
+        let spare = WalletDb::for_path(":memory:", self.params, clock(), OsRng)?;
+        drop(std::mem::replace(&mut self.db, spare));
+        let r = rusqlite::Connection::open(&path).and_then(|c| {
+            c.busy_timeout(std::time::Duration::from_secs(10))?;
+            c.execute_batch(&HOLD_UNEXPIRED.replace(":believed", &believed.to_string()))
+        });
+        self.db = WalletDb::for_path(crate::wallet::path_str(&path), self.params, clock(), OsRng)?;
+        r.map_err(|e| Error::Cache(e.to_string()))
     }
 
     /// Rewinds the store for a reorg detected at `at`: to the latest checkpoint at or below
@@ -703,11 +753,8 @@ mod tests {
         w.set_tip_spacing(TARGET_SPACING);
         fake.with_chain(|c| c.tip = 10_000);
         let r = w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
-        assert_eq!(r.tipHeight, 141 + TIP_SLACK, "{r:?}");
-        let tip = w.db.chain_height().expect("tip").map(u32::from);
-        assert_eq!(tip, Some(r.tipHeight));
-        assert_eq!(r.scannedHeight, Some(r.tipHeight));
-        assert!(!w.status(1).await.expect("status").synced);
+        assert_eq!(r.believedTipHeight, 141 + TIP_SLACK, "{r:?}");
+        assert_eq!(r.tipHeight, 10_000);
         cleanup(w, dir).await;
     }
 
@@ -753,6 +800,7 @@ mod tests {
             });
             w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
             w.set_tip_spacing(TARGET_SPACING);
+            unmined(&w, 1, 160);
             fake.with_chain(|c| {
                 c.tip = 10_000;
                 if old {
@@ -761,7 +809,12 @@ mod tests {
             });
             for i in 0..6 {
                 let r = w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
-                assert_eq!(r.tipHeight, 141 + TIP_SLACK, "{name} sync {i}: {r:?}");
+                assert_eq!(
+                    r.believedTipHeight,
+                    141 + TIP_SLACK,
+                    "{name} sync {i}: {r:?}"
+                );
+                assert_eq!(held(&w, 1), Some(0), "{name} sync {i}");
             }
             cleanup(w, dir).await;
         }
@@ -778,12 +831,12 @@ mod tests {
         });
         w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
         w.set_tip_spacing(TARGET_SPACING);
+        unmined(&w, 1, 160);
         fake.with_chain(|c| c.fork(136, 10_000));
         let r = w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
         assert_eq!(r.reorgs, 1, "{r:?}");
-        assert_eq!(r.tipHeight, 141 + TIP_SLACK, "{r:?}");
-        let tip = w.db.chain_height().expect("tip").map(u32::from);
-        assert_eq!(tip, Some(141 + TIP_SLACK));
+        assert_eq!(r.believedTipHeight, 141 + TIP_SLACK, "{r:?}");
+        assert_eq!(held(&w, 1), Some(0));
         cleanup(w, dir).await;
     }
 
@@ -803,7 +856,66 @@ mod tests {
         w.cache.set_anchor(h, now - 3_600).expect("anchor");
         fake.with_chain(|c| c.tip = 180);
         let r = w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
-        assert_eq!(r.tipHeight, 180);
+        assert_eq!(r.believedTipHeight, 180);
+        cleanup(w, dir).await;
+    }
+
+    /// An unmined transaction (txid `[n; 32]`) with expiry height `expiry`.
+    fn unmined(w: &Wallet, n: u8, expiry: u32) {
+        let c = rusqlite::Connection::open(w.data_dir.join("wallet.sqlite")).expect("open");
+        c.execute(
+            "INSERT INTO transactions (txid, expiry_height, min_observed_height) VALUES (?1, ?2, 1)",
+            rusqlite::params![vec![n; 32], expiry],
+        )
+        .expect("insert");
+    }
+
+    /// Its expiry height in the store (0 = held).
+    fn held(w: &Wallet, n: u8) -> Option<u32> {
+        let c = rusqlite::Connection::open(w.data_dir.join("wallet.sqlite")).expect("open");
+        c.query_row(
+            "SELECT expiry_height FROM transactions WHERE txid = ?1",
+            [vec![n; 32]],
+            |r| r.get(0),
+        )
+        .ok()
+    }
+
+    /// An honest chain running ahead (200 blocks in 2 h): sending stays possible on every sync
+    /// (the store is at the server's tip), and a hold ends only at the believed tip.
+    #[tokio::test]
+    async fn a_fast_honest_chain_allows_sends_and_ends_holds_by_the_believed_tip() {
+        let (fake, mut w, dir) = synced("tip-fast", 140, &[]).await;
+        let now = u32::try_from(now_secs()).unwrap();
+        // block 140 two hours ago, then one every 36 s
+        let step = 36;
+        fake.with_chain(|c| {
+            c.time_step = step;
+            c.time_base = now - 7_200 - 140 * step;
+            c.tip = 141;
+        });
+        w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+        w.set_tip_spacing(TARGET_SPACING);
+        unmined(&w, 1, 190);
+        unmined(&w, 2, 150);
+        for tip in [200, 260, 340] {
+            fake.with_chain(|c| c.tip = tip);
+            let r = w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+            assert_eq!(r.tipHeight, tip as u32);
+            let s = w.status(1).await.expect("status");
+            assert!(s.synced, "tip {tip}: {r:?}");
+            let b = r.believedTipHeight;
+            assert_eq!(
+                held(&w, 1),
+                Some(if b >= 190 { 190 } else { 0 }),
+                "tip {tip}: {r:?}"
+            );
+            assert_eq!(
+                held(&w, 2),
+                Some(if b >= 150 { 150 } else { 0 }),
+                "tip {tip}: {r:?}"
+            );
+        }
         cleanup(w, dir).await;
     }
 
