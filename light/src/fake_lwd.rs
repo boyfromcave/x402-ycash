@@ -303,7 +303,7 @@ impl YellowbackStreamer for Fake {
     ) -> Result<Response<pb::YedChainInfo>, Status> {
         self.hit("GetChainInfo");
         Ok(Response::new(pb::YedChainInfo {
-            block_height: TIP,
+            block_height: self.chain().map_or(TIP, |c| c.tip),
             next_block_branch_id: NEXT_BRANCH.into(),
             ..Default::default()
         }))

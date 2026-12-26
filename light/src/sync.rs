@@ -60,6 +60,9 @@ pub const MAX_FUTURE_BLOCK_TIME: i64 = 14_400;
 /// The post-Blossom target spacing, seconds, on mainnet and testnet (ycash-dd
 /// `src/consensus/params.h` `POST_BLOSSOM_POW_TARGET_SPACING`).
 pub const TARGET_SPACING: i64 = 75;
+/// Blocks the server's tip may be above the believed tip for a build: more, and the notes of the
+/// transaction could stay held for good ([`Wallet::hold_unexpired`]).
+pub const MAX_TIP_LEAD: u32 = 40;
 /// Blocks a server's tip may be above the clock's bound ([`believed_tip`]).
 pub const TIP_SLACK: u32 = 10;
 
@@ -294,11 +297,32 @@ impl Wallet {
         // One connection per file in the browser: the store's is closed for this one.
         let spare = WalletDb::for_path(":memory:", self.params, clock(), OsRng)?;
         drop(std::mem::replace(&mut self.db, spare));
-        let r = rusqlite::Connection::open(&path).and_then(|c| {
-            c.busy_timeout(std::time::Duration::from_secs(10))?;
-            c.execute_batch(&HOLD_UNEXPIRED.replace(":believed", &believed.to_string()))
-        });
-        self.db = WalletDb::for_path(crate::wallet::path_str(&path), self.params, clock(), OsRng)?;
+        // Never created here: a file that is gone stops the wallet, it is not replaced.
+        let lost =
+            |e: &dyn std::fmt::Display| Error::Init(format!("wallet file not reopened: {e}"));
+        let conn = match rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                self.store_lost = true;
+                return Err(lost(&e));
+            }
+        };
+        let r = conn
+            .busy_timeout(std::time::Duration::from_secs(10))
+            .and_then(|_| {
+                conn.execute_batch(&HOLD_UNEXPIRED.replace(":believed", &believed.to_string()))
+            });
+        drop(conn);
+        match WalletDb::for_path(crate::wallet::path_str(&path), self.params, clock(), OsRng) {
+            Ok(db) => self.db = db,
+            Err(e) => {
+                self.store_lost = true;
+                return Err(lost(&e));
+            }
+        }
         r.map_err(|e| Error::Cache(e.to_string()))
     }
 
@@ -915,6 +939,88 @@ mod tests {
                 Some(if b >= 150 { 150 } else { 0 }),
                 "tip {tip}: {r:?}"
             );
+        }
+        cleanup(w, dir).await;
+    }
+
+    /// A hold ends exactly when the believed tip reaches the expiry height, not a block before.
+    #[tokio::test]
+    async fn a_hold_ends_at_its_expiry_height_and_not_before() {
+        let (_fake, mut w, dir) = synced("hold-edge", 104, &[]).await;
+        // a transaction first seen at each believed tip, and one held since the first
+        unmined(&w, 9, 150);
+        for (n, b) in [(1u8, 140), (2, 145), (3, 149)] {
+            unmined(&w, n, 150);
+            w.hold_unexpired(b).expect("hold");
+            assert_eq!(held(&w, n), Some(0), "believed {b}");
+            assert_eq!(held(&w, 9), Some(0), "believed {b}");
+        }
+        w.hold_unexpired(150).expect("hold");
+        for n in [1, 2, 3, 9] {
+            assert_eq!(held(&w, n), Some(150), "tx {n}");
+        }
+        cleanup(w, dir).await;
+    }
+
+    /// The anchor moves while scanning: the hold at the end of a sync reads the tip believed then.
+    #[tokio::test]
+    async fn the_hold_at_the_end_of_a_sync_uses_the_moved_anchor() {
+        let (fake, mut w, dir) = synced("hold-end", 140, &[]).await;
+        let now = now_secs();
+        w.set_tip_spacing(TARGET_SPACING);
+        w.cache.set_anchor(140, now - 7_200).expect("anchor");
+        // one block per spacing from the anchor: blocks after the clock count at the clock
+        let base = u32::try_from(now - 7_200 - 140 * 75).unwrap();
+        fake.with_chain(|c| {
+            c.time_step = 75;
+            c.time_base = base;
+            c.tip = 275;
+        });
+        unmined(&w, 1, 260);
+        let r = w.sync(10).await.expect("sync");
+        assert!(r.believedTipHeight < 260, "{r:?}");
+        assert_eq!(held(&w, 1), Some(0), "{r:?}");
+        cleanup(w, dir).await;
+    }
+
+    /// The hold step never continues on an empty store: a wallet file that is gone stops it.
+    #[tokio::test]
+    async fn a_wallet_file_that_cannot_be_reopened_stops_the_wallet() {
+        let (_fake, mut w, dir) = synced("hold-lost", 104, &[]).await;
+        let file = w.data_dir.join("wallet.sqlite");
+        std::fs::rename(&file, w.data_dir.join("moved.sqlite")).expect("move");
+        assert!(matches!(w.hold_unexpired(100), Err(Error::Init(_))));
+        assert!(!file.exists(), "not created again");
+        assert!(matches!(w.account(), Err(Error::Init(_))));
+        assert!(w.sync(DEFAULT_CHUNK_BLOCKS).await.is_err());
+        cleanup(w, dir).await;
+    }
+
+    /// No transaction is built while the server's tip is more than `MAX_TIP_LEAD` above the
+    /// believed one.
+    #[tokio::test]
+    async fn no_build_while_the_server_tip_leads_the_believed_one() {
+        let (fake, mut w, dir) = synced("build-lead", 140, &[]).await;
+        let now = u32::try_from(now_secs()).unwrap();
+        fake.with_chain(|c| {
+            c.time_base = now - 140;
+            c.tip = 141;
+        });
+        w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+        w.set_tip_spacing(TARGET_SPACING);
+        fake.with_chain(|c| c.tip = u64::from(141 + TIP_SLACK + MAX_TIP_LEAD + 1));
+        w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+        let req: crate::wallet::BuildRequest =
+            serde_json::from_value(serde_json::json!({"to": "x", "amountZat": 1})).expect("req");
+        match w.build(&req).await {
+            Err(Error::Server(m)) => assert!(m.contains("believed"), "{m}"),
+            other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
+        }
+        // within the lead: not refused for it
+        fake.with_chain(|c| c.tip = u64::from(141 + TIP_SLACK + MAX_TIP_LEAD));
+        w.sync(DEFAULT_CHUNK_BLOCKS).await.expect("sync");
+        if let Err(Error::Server(m)) = w.build(&req).await {
+            assert!(!m.contains("believed"), "{m}");
         }
         cleanup(w, dir).await;
     }
