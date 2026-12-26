@@ -120,7 +120,9 @@ pub struct Wallet {
     max_expiry_window: u32,
     /// The target spacing [`crate::sync::believed_tip`] bounds the server's tip with; 0 = none.
     pub(crate) tip_spacing: i64,
-    /// The store could not be reopened ([`Wallet::hold_unexpired`]): every call fails.
+    /// The store could not be reopened ([`Wallet::hold_unexpired`]): every call that needs the
+    /// account fails ([`Wallet::account`]). [`Wallet::db`] and [`Wallet::db_mut`] then hand out an
+    /// empty in-memory store; open the wallet again.
     pub(crate) store_lost: bool,
     /// Held for the wallet's lifetime: see [`lock_data_dir`]. Native only: the browser has one
     /// page per store (and no file locks).
