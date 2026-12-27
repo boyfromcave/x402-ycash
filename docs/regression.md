@@ -1,5 +1,32 @@
 # Regression of record
 
+## 2026-12-26: a Bonsai (rqb…) payTo settled on a beta7 devnet
+
+`packages/ycash/test/devnet/bonsai_yec.devnet.test.ts`: the stock node's wallet makes the merchant address
+(`getnewaddress pqbonsai`, `rqb…`, `validateaddress` scheme 3), a local P2PKH payer pays it through `x402Client`,
+both facilitators (node 0, node 1) verify and settle it from the mempool and at 1 confirmation, the merchant's
+`listunspent` holds both coins, and a payment built for a second `rqb…` address is refused (`invalid_exact_ycash_recipient_mismatch`).
+On a devnet without a Bonsai height the refusal case runs instead (no `pqbonsai` address, the client refuses the payTo).
+
+| | |
+|---|---|
+| x402-ycash | `upgrade/pqready` at `e8dd205` plus this branch (`b7/x402-rqb`) |
+| ycash6 | `21bf6d11f` (b7/batch-1 lineage), `Ycash Daemon version v6.25.0-beta6-21bf6d11f`; seed 61 |
+| devnet | `X402_NODE_ARGS="-nuparams=50515231:103 -pqfalconheight=103 -pqbonsaiheight=103" scripts/devnet.sh up 6 61` |
+| yolo | `upgrade/pqready` at `d5c4468`, `YOLO_BIN` |
+| toolchain | node 23.3.0, vitest 4.1.12 |
+
+| Suite | Tests | Result |
+|---|---|---|
+| package devnet, `npm run test:devnet` | 77 | 59 pass, 18 skipped (the Bonsai refusal case is one) |
+| chain-api devnet | 9 | 8 pass, 1 skipped |
+| merchant-express devnet | 30 | 19 pass, 1 failed, 10 skipped |
+| `bonsai_yec` on a default devnet (seed 62, no Bonsai height) | 3 | 1 pass (the refusal case), 2 skipped |
+
+The one failure is `yed.http`'s YED channel (`invalid_payment_requirements` after the first paid request), the
+intermittent case of the 2026-11-19 record: the first run on the same devnet passed all of `yed.http`, and a
+rerun of the file failed the 150-request case the same way. It involves no Bonsai output.
+
 ## 2026-11-19: beta4 (rpcversion 11), both C++ lines
 
 Every devnet suite against the beta4 consensus line of both C++ lines (tag v2, post-quantum fee payees,
