@@ -1,5 +1,31 @@
 # Regression of record
 
+## 2026-12-26: the full devnet suites again on a fresh ycashd build (beta7, rpcversion 15)
+
+The previous record's suites on nodes built fresh from the tip under test, one devnet at a time.
+
+| | |
+|---|---|
+| x402-ycash | `upgrade/pqready` at `a41a649` (#41's Bonsai devnet test included) |
+| ycash6 | `b7/batch-1` at `4b4b1a751` (ycash6 #284, open), fresh build; `Ycash Daemon version v6.25.0-beta6-4b4b1a751`, subversion `/YcashCpp:6.25.0-beta6/`, `yed_getinfo.rpcversion` 15 on both devnets |
+| Bonsai devnet | `X402_NODE_ARGS="-nuparams=50515231:103 -pqfalconheight=103 -pqbonsaiheight=103" scripts/devnet.sh up 6 461`; `getblockchaininfo.pqfeatures` has `bonsai` at 103 |
+| default devnet | `scripts/devnet.sh up 6 462` (no Bonsai height: no `pqfeatures.bonsai`) |
+| yolo | `upgrade/pqready` at `d5c4468` (yolo 0.13.0), fresh release build, `YOLO_BIN` |
+| koganyd | not used: the `kogany` suite runs only under `scripts/kogany-leg.sh` (`X402_KOGANY_JSON`) and is skipped here, as in every record |
+| toolchain | node 23.3.0, vitest 4.1.12 |
+
+| Suite | Tests | Bonsai devnet (seed 461) | default devnet (seed 462) |
+|---|---|---|---|
+| package devnet, `npm run test:devnet` | 77 | 59 pass, 18 skipped, 245 s | 58 pass, 19 skipped, 262 s |
+| `bonsai_yec` (in the package run) | 3 | 2 pass (both payment cases), 1 skipped (the refusal case) | 1 pass (the refusal case), 2 skipped |
+| chain-api devnet | 9 | 8 pass, 1 skipped, 20 s | |
+| merchant-express devnet | 30 | 20 pass, 10 skipped, 131 s | |
+
+Every suite passed on the first run; no rerun was needed. `yed.http`'s YED channel, the one failure of the
+previous record, passed. Skipped as before: `kogany` (5), `x4m` (2, `X402_X4M` unset), `yed_falcon` (9),
+one `yed_pq` case, and in merchant-express `lwd.http` and `light.http` (10, no lightwalletd-dd on the devnet).
+The OP-3 case (one payment mined through the yolo stratum pool) passed on both devnets.
+
 ## 2026-12-26: a Bonsai (rqb…) payTo settled on a beta7 devnet
 
 `packages/ycash/test/devnet/bonsai_yec.devnet.test.ts`: the stock node's wallet makes the merchant address
