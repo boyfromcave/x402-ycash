@@ -89,7 +89,7 @@ pub fn believed_tip(claimed: u32, anchor: Option<(u32, i64)>, now: i64, spacing:
 /// The anchor after a received and scanned block `height` dated `time`: its time is the block's,
 /// capped at the clock `now` and never before the old anchor's. It moves only when the elapsed
 /// spacings between the two anchor times alone cover the height gained (no slack, no √ term), so
-/// a server cannot move it closer to the clock than the chain could; else the old one stays.
+/// it never moves closer to the clock than the chain spacing allows; else the old one stays.
 pub fn advanced_anchor(
     old: Option<(u32, i64)>,
     height: u32,
@@ -811,10 +811,10 @@ mod tests {
         );
     }
 
-    /// Back-to-back syncs against a server claiming far ahead, with fresh or old-dated blocks:
+    /// Back-to-back syncs with the server tip far above the bound, with fresh or old-dated blocks:
     /// the tip stays at the first bound.
     #[tokio::test]
-    async fn repeated_syncs_against_a_lying_server_stay_bounded() {
+    async fn repeated_syncs_with_a_far_ahead_tip_stay_bounded() {
         for (name, old) in [("tip-repeat", false), ("tip-repeat-old", true)] {
             let (fake, mut w, dir) = synced(name, 140, &[]).await;
             let now = u32::try_from(now_secs()).unwrap();
@@ -905,10 +905,10 @@ mod tests {
         .ok()
     }
 
-    /// An honest chain running ahead (200 blocks in 2 h): sending stays possible on every sync
+    /// A chain running ahead (200 blocks in 2 h): sending stays possible on every sync
     /// (the store is at the server's tip), and a hold ends only at the believed tip.
     #[tokio::test]
-    async fn a_fast_honest_chain_allows_sends_and_ends_holds_by_the_believed_tip() {
+    async fn a_fast_chain_allows_sends_and_ends_holds_by_the_believed_tip() {
         let (fake, mut w, dir) = synced("tip-fast", 140, &[]).await;
         let now = u32::try_from(now_secs()).unwrap();
         // block 140 two hours ago, then one every 36 s
