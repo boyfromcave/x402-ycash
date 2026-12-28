@@ -118,6 +118,12 @@ pub struct Wallet {
     channel: Channel,
     pub(crate) lwd_addr: String,
     max_expiry_window: u32,
+    /// The target spacing [`crate::sync::believed_tip`] bounds the server's tip with; 0 = none.
+    pub(crate) tip_spacing: i64,
+    /// The store could not be reopened ([`Wallet::hold_unexpired`]): every call that needs the
+    /// account fails ([`Wallet::account`]). [`Wallet::db`] and [`Wallet::db_mut`] then hand out an
+    /// empty in-memory store; open the wallet again.
+    pub(crate) store_lost: bool,
     /// Held for the wallet's lifetime: see [`lock_data_dir`]. Native only: the browser has one
     /// page per store (and no file locks).
     #[cfg(not(target_arch = "wasm32"))]
@@ -207,6 +213,11 @@ impl Wallet {
             channel,
             lwd_addr: opts.lwd,
             max_expiry_window: opts.max_expiry_window,
+            tip_spacing: match opts.params {
+                YcashNetwork::Regtest(_) => 0,
+                _ => crate::sync::TARGET_SPACING,
+            },
+            store_lost: false,
             #[cfg(not(target_arch = "wasm32"))]
             _lock: lock,
         })
@@ -240,6 +251,11 @@ impl Wallet {
     }
 
     pub fn account(&self) -> Result<AccountUuid, Error> {
+        if self.store_lost {
+            return Err(Error::Init(
+                "wallet file not reopened; open the wallet again".into(),
+            ));
+        }
         self.db
             .get_account_ids()?
             .into_iter()
@@ -523,6 +539,13 @@ impl Wallet {
             server = lwd::branch_info(&mut self.client, &self.channel).await?;
         }
         let tip = check_tip(self.db.chain_height()?, &server)?;
+        let believed = self.believed_of(u32::from(tip))?;
+        if u32::from(tip) - believed > crate::sync::MAX_TIP_LEAD {
+            return Err(Error::Server(format!(
+                "server tip {tip} is more than {} blocks above the believed tip {believed}; not building",
+                crate::sync::MAX_TIP_LEAD
+            )));
+        }
         let to =
             Address::decode(&self.params, &req.to).ok_or_else(|| Error::Address(req.to.clone()))?;
         if !matches!(to, Address::Sapling(_)) {

@@ -28,6 +28,11 @@ impl BlockCache {
     pub fn open(path: &str) -> Result<Self, rusqlite::Error> {
         let db = BlockDb::for_path(path)?;
         init_cache_database(&db)?;
+        drop(db);
+        rusqlite::Connection::open(path)?.execute(
+            "CREATE TABLE IF NOT EXISTS tip_anchor (id INTEGER PRIMARY KEY CHECK (id = 0), height INTEGER NOT NULL, time INTEGER NOT NULL)",
+            [],
+        )?;
         Ok(BlockCache {
             path: path.to_owned(),
         })
@@ -54,6 +59,29 @@ impl BlockCache {
             }
         }
         tx.commit()
+    }
+
+    /// The last block received from a server: its height and its time, at most the device's clock
+    /// when it was received (`crate::sync::believed_tip`).
+    pub fn anchor(&self) -> Result<Option<(u32, i64)>, rusqlite::Error> {
+        let conn = rusqlite::Connection::open(&self.path)?;
+        let mut stmt = conn.prepare("SELECT height, time FROM tip_anchor WHERE id = 0")?;
+        let mut rows = stmt.query([])?;
+        Ok(match rows.next()? {
+            Some(r) => Some((r.get(0)?, r.get(1)?)),
+            None => None,
+        })
+    }
+
+    /// Records the anchor as given (`crate::sync::advanced_anchor` decides it).
+    pub fn set_anchor(&self, height: u32, time: i64) -> Result<(), rusqlite::Error> {
+        let conn = rusqlite::Connection::open(&self.path)?;
+        conn.execute(
+            "INSERT INTO tip_anchor (id, height, time) VALUES (0, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET height = ?1, time = ?2",
+            rusqlite::params![height, time],
+        )?;
+        Ok(())
     }
 
     /// Drops every cached block (they are re-fetched on demand; keeping them is waste).
